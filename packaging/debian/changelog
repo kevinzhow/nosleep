@@ -1,0 +1,7 @@
+gnome-shell-extension-lid-streaming (0.4.0-1) unstable; urgency=medium
+
+  * Add graphical Polkit-backed first-use system configuration.
+  * Add protected live helper updates and unattended Sunshine KMS guidance.
+  * Roll back the managed UPower drop-in when the package is removed.
+
+ -- Kevin <kevinchou.c@gmail.com>  Mon, 24 Aug 2026 21:30:00 +0800

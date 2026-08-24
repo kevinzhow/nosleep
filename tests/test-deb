@@ -1,0 +1,75 @@
+#!/bin/sh
+set -eu
+
+repo_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+package_name=gnome-shell-extension-lid-streaming
+extension_uuid=lidstream@kevinzhow.com
+version=$(sed -n 's/^[[:space:]]*"version-name":[[:space:]]*"\([^"]*\)".*/\1/p' \
+    "$repo_dir/extension/metadata.json")
+deb=$repo_dir/dist/${package_name}_${version}-1_all.deb
+
+if [ ! -f "$deb" ]; then
+    echo "test-deb: build $deb first" >&2
+    exit 1
+fi
+
+extracted=$(mktemp -d "${TMPDIR:-/tmp}/lid-streaming-deb-test.XXXXXX")
+control=$(mktemp -d "${TMPDIR:-/tmp}/lid-streaming-control-test.XXXXXX")
+cleanup() {
+    chmod -R u+w "$extracted" "$control" 2>/dev/null || true
+    rm -rf -- "$extracted" "$control"
+}
+trap cleanup EXIT HUP INT TERM
+
+dpkg-deb --extract "$deb" "$extracted"
+dpkg-deb --control "$deb" "$control"
+
+[ "$(dpkg-deb --field "$deb" Package)" = "$package_name" ]
+[ "$(dpkg-deb --field "$deb" Version)" = "$version-1" ]
+[ "$(dpkg-deb --field "$deb" Architecture)" = all ]
+dpkg-deb --field "$deb" Depends | grep -Fq 'pkexec'
+dpkg-deb --field "$deb" Depends | grep -Fq 'systemd'
+
+if dpkg-deb --contents "$deb" | \
+    awk '$1 ~ /^d/ && $1 != "drwxr-xr-x" { bad = 1 } END { exit !bad }'; then
+    echo "test-deb: archive contains a directory not mode 0755" >&2
+    dpkg-deb --contents "$deb" >&2
+    exit 1
+fi
+if dpkg-deb --contents "$deb" | \
+    awk '$1 ~ /^-/ && $2 != "root/root" { bad = 1 } END { exit !bad }'; then
+    echo "test-deb: archive contains a file not owned by root:root" >&2
+    exit 1
+fi
+if dpkg-deb --contents "$deb" | awk '$6 ~ /^\.\/etc(\/|$)/ { found = 1 } END { exit !found }'; then
+    echo "test-deb: package must not install configuration under /etc before authorization" >&2
+    exit 1
+fi
+
+cmp -s "$repo_dir/extension/extension.js" \
+    "$extracted/usr/share/gnome-shell/extensions/$extension_uuid/extension.js"
+cmp -s "$repo_dir/extension/lid-helper.js" \
+    "$extracted/usr/share/gnome-shell/extensions/$extension_uuid/lid-helper.js"
+cmp -s "$repo_dir/system/lid-streaming-setup" \
+    "$extracted/usr/libexec/lid-streaming-setup"
+
+[ "$(stat -c %a "$extracted/usr/libexec/lid-streaming-setup")" = 755 ]
+[ "$(stat -c %a "$extracted/usr/share/polkit-1/actions/com.github.kevinzhow.lidstream.policy")" = 644 ]
+[ -f "$extracted/usr/share/doc/$package_name/changelog.Debian.gz" ]
+gzip -t "$extracted/usr/share/doc/$package_name/changelog.Debian.gz"
+[ -f "$extracted/usr/share/lintian/overrides/$package_name" ]
+
+for script in postinst prerm postrm; do
+    sh -n "$control/$script"
+done
+(cd "$extracted" && md5sum -c "$control/md5sums" >/dev/null)
+
+python3 - "$extracted/usr/share/polkit-1/actions/com.github.kevinzhow.lidstream.policy" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+ET.parse(sys.argv[1])
+PY
+appstreamcli validate --no-net \
+    "$extracted/usr/share/metainfo/com.github.kevinzhow.lidstream.metainfo.xml"
+
+echo "Debian package tests: passed"

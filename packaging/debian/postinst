@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+
+case ${1:-} in
+    configure)
+        # Migrate an exact drop-in created by the pre-package setup script into
+        # package-managed state, so a later package removal rolls it back.
+        /usr/libexec/lid-streaming-setup adopt
+        ;;
+esac
+
+exit 0

@@ -14,17 +14,22 @@
 // ActiveState, survives Shell reloads without desynchronising, and returns to
 // normal lid behaviour automatically at logout or reboot.
 import Gio from 'gi://Gio';
+import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 
 import {Extension, gettext as _} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Dialog from 'resource:///org/gnome/shell/ui/dialog.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import {QuickToggle, SystemIndicator} from 'resource:///org/gnome/shell/ui/quickSettings.js';
 
 const SYSTEMD_BUS_NAME = 'org.freedesktop.systemd1';
 const SYSTEMD_MANAGER_PATH = '/org/freedesktop/systemd1';
 const SYSTEMD_MANAGER_IFACE = 'org.freedesktop.systemd1.Manager';
 const UNIT = 'lid-streaming.service';
+const PKEXEC = '/usr/bin/pkexec';
+const SYSTEM_SETUP_HELPER = '/usr/libexec/lid-streaming-setup';
 
 const UPOWER_CONFIG = '/etc/UPower/UPower.conf';
 const UPOWER_DROPIN_DIR = '/etc/UPower/UPower.conf.d';
@@ -97,6 +102,52 @@ function isIgnoreLidConfigured() {
     return ignoreLid;
 }
 
+function isTrustedSetupHelper() {
+    try {
+        const info = Gio.File.new_for_path(SYSTEM_SETUP_HELPER).query_info(
+            'standard::type,access::can-execute,unix::uid,unix::mode',
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+            null);
+        const mode = info.get_attribute_uint32('unix::mode');
+        return info.get_file_type() === Gio.FileType.REGULAR &&
+            info.get_attribute_boolean('access::can-execute') &&
+            info.get_attribute_uint32('unix::uid') === 0 &&
+            (mode & 0o022) === 0;
+    } catch (e) {
+        return false;
+    }
+}
+
+const SystemSetupDialog = GObject.registerClass(
+class SystemSetupDialog extends ModalDialog.ModalDialog {
+    _init(onConfirm) {
+        super._init({styleClass: 'prompt-dialog'});
+
+        const content = new Dialog.MessageDialogContent({
+            title: _('Configure closed-lid streaming?'),
+            description: _(
+                'Lid Streaming needs to install one system-wide UPower setting ' +
+                'so the built-in display remains available after the lid closes. ' +
+                'GNOME will ask for administrator authentication once. Turning ' +
+                'this toggle off will still restore normal lid suspend behaviour.'),
+        });
+        this.contentLayout.add_child(content);
+
+        this.setButtons([{
+            label: _('Cancel'),
+            action: () => this.close(),
+            key: Clutter.KEY_Escape,
+        }, {
+            label: _('Authorize and Configure'),
+            action: () => {
+                onConfirm();
+                this.close();
+            },
+            default: true,
+        }]);
+    }
+});
+
 class LidStreamingToggle {
     constructor(bus, cancellable, indicator, helperPath) {
         this._bus = bus;
@@ -105,6 +156,9 @@ class LidStreamingToggle {
         this._unitPath = unitObjectPath(UNIT);
         this._helperPath = helperPath;
         this._startRetryId = 0;
+        this._setupDialog = null;
+        this._setupProcess = null;
+        this._setupInProgress = false;
 
         const gicon = Gio.icon_new_for_string('video-display-symbolic');
         this._indicator.gicon = gicon;
@@ -146,9 +200,117 @@ class LidStreamingToggle {
 
     _updateSetupStatus() {
         this._configured = isIgnoreLidConfigured();
-        this.toggle.subtitle = this._configured
-            ? _('Keeps display active and blanks its backlight')
-            : _('System setup required');
+        this._setupHelperAvailable = isTrustedSetupHelper();
+
+        if (this._setupInProgress)
+            this.toggle.subtitle = _('Waiting for administrator authorization…');
+        else if (this._configured)
+            this.toggle.subtitle = _('Keeps display active and blanks its backlight');
+        else if (this._setupHelperAvailable)
+            this.toggle.subtitle = _('Authorization required for first use');
+        else
+            this.toggle.subtitle = _('Debian system component required');
+
+        this.toggle.reactive = !this._setupInProgress;
+    }
+
+    _showSetupDialog() {
+        if (this._setupDialog)
+            return;
+
+        let confirmed = false;
+        const dialog = new SystemSetupDialog(() => (confirmed = true));
+        this._setupDialog = dialog;
+        dialog.connect('closed', () => {
+            this._setupDialog = null;
+            if (confirmed)
+                this._runSystemSetup();
+        });
+
+        if (!dialog.open()) {
+            this._setupDialog = null;
+            dialog.destroy();
+            Main.notifyError(
+                _('Lid Streaming could not open setup'),
+                _('GNOME Shell could not open the authorization dialog.'));
+        }
+    }
+
+    _runSystemSetup() {
+        if (this._setupInProgress)
+            return;
+
+        this._setupInProgress = true;
+        this._updateSetupStatus();
+
+        let process;
+        try {
+            process = Gio.Subprocess.new(
+                [PKEXEC, SYSTEM_SETUP_HELPER, 'install'],
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
+        } catch (e) {
+            this._setupInProgress = false;
+            this._updateSetupStatus();
+            Main.notifyError(
+                _('Lid Streaming setup failed'),
+                e.message);
+            return;
+        }
+
+        this._setupProcess = process;
+        process.communicate_utf8_async(
+            null,
+            this._cancellable,
+            (subprocess, result) => {
+                let stdout = '';
+                let stderr = '';
+                let communicationError = null;
+                try {
+                    [, stdout, stderr] = subprocess.communicate_utf8_finish(result);
+                } catch (e) {
+                    communicationError = e;
+                } finally {
+                    this._setupProcess = null;
+                    this._setupInProgress = false;
+                }
+
+                this._updateSetupStatus();
+                if (communicationError) {
+                    if (!communicationError.matches(
+                        Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
+                        console.warn(`lid-streaming: setup process failed: ${communicationError.message}`);
+                        Main.notifyError(
+                            _('Lid Streaming setup failed'),
+                            communicationError.message);
+                    }
+                    return;
+                }
+
+                if (subprocess.get_successful()) {
+                    if (!this._configured) {
+                        Main.notifyError(
+                            _('Lid Streaming setup is overridden'),
+                            _('Another UPower configuration overrides IgnoreLid.'));
+                        return;
+                    }
+
+                    Main.notify(
+                        _('Lid Streaming is ready'),
+                        _('System configuration completed successfully.'));
+                    this._startUnit();
+                    return;
+                }
+
+                const exitStatus = subprocess.get_if_exited()
+                    ? subprocess.get_exit_status()
+                    : -1;
+                if (exitStatus === 126)
+                    return; // The user cancelled the Polkit dialog.
+
+                const detail = (stderr.trim() || stdout.trim() ||
+                    _('Administrator authorization was not granted.')).slice(0, 500);
+                Main.notifyError(_('Lid Streaming setup failed'), detail);
+            });
     }
 
     _managerCall(method, params, onError = null) {
@@ -244,9 +406,19 @@ class LidStreamingToggle {
 
         this._updateSetupStatus();
         if (!this._configured) {
-            Main.notify(
-                _('Lid Streaming needs system setup'),
-                _('Run “make setup-system” from the extension repository first.'));
+            if (Main.sessionMode.isLocked) {
+                Main.notify(
+                    _('Unlock to configure Lid Streaming'),
+                    _('Administrator authorization is available only in an unlocked session.'));
+                return;
+            }
+            if (!this._setupHelperAvailable) {
+                Main.notifyError(
+                    _('Lid Streaming system component is missing'),
+                    _('Install or reinstall the Lid Streaming Debian package.'));
+                return;
+            }
+            this._showSetupDialog();
             return;
         }
 
@@ -300,6 +472,17 @@ class LidStreamingToggle {
     }
 
     destroy() {
+        this._setupDialog?.destroy();
+        this._setupDialog = null;
+        if (this._setupProcess) {
+            try {
+                this._setupProcess.force_exit();
+            } catch (e) {
+                // It may have exited between the check and force_exit().
+            }
+            this._setupProcess = null;
+        }
+
         if (this._startRetryId) {
             GLib.source_remove(this._startRetryId);
             this._startRetryId = 0;

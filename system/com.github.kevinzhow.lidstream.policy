@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+  "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Lid Streaming</vendor>
+  <vendor_url>https://github.com/kevinzhow/nosleep</vendor_url>
+
+  <action id="com.github.kevinzhow.lidstream.configure-upower">
+    <description>Configure the laptop lid for closed-lid streaming</description>
+    <description xml:lang="zh_CN">配置笔记本合盖串流</description>
+    <message>Authentication is required to configure closed-lid streaming</message>
+    <message xml:lang="zh_CN">配置合盖串流需要管理员认证</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/lid-streaming-setup</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">install</annotate>
+  </action>
+</policyconfig>

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="addon">
+  <id>com.github.kevinzhow.lidstream</id>
+  <extends>org.gnome.Shell.Extensions.desktop</extends>
+  <name>Lid Streaming</name>
+  <summary>Keep a laptop display available for streaming with its lid closed</summary>
+  <summary xml:lang="zh_CN">合盖后继续使用笔记本显示输出进行串流</summary>
+  <developer id="com.github.kevinzhow">
+    <name>Kevin</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-2.0-or-later</project_license>
+  <description>
+    <p>
+      Adds a GNOME Shell Quick Settings toggle that keeps the built-in display
+      available to KMS capture while the laptop lid is closed and blanks only
+      the physical panel backlight.
+    </p>
+    <p>
+      First use is configured through GNOME's graphical administrator
+      authentication. Normal lid suspend behaviour returns whenever the toggle
+      is disabled.
+    </p>
+  </description>
+  <url type="homepage">https://github.com/kevinzhow/nosleep</url>
+  <url type="bugtracker">https://github.com/kevinzhow/nosleep/issues</url>
+  <releases>
+    <release version="0.4.0" date="2026-08-24"/>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

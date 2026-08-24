@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+
+case ${1:-} in
+    remove|deconfigure)
+        # Run before dpkg removes the helper and its canonical configuration.
+        # Upgrade deliberately does not pass through this branch.
+        /usr/libexec/lid-streaming-setup uninstall
+        ;;
+esac
+
+exit 0

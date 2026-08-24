@@ -1,0 +1,18 @@
+Package: gnome-shell-extension-lid-streaming
+Version: @VERSION@
+Section: gnome
+Priority: optional
+Architecture: all
+Maintainer: Kevin <kevinchou.c@gmail.com>
+Depends: gnome-shell (>= 50), gnome-shell (<< 51), gjs, upower (>= 1.91), pkexec, systemd
+Enhances: gnome-shell
+Suggests: sunshine
+Homepage: https://github.com/kevinzhow/nosleep
+Description: closed-lid KMS streaming support for GNOME Shell
+ Keeps a laptop's built-in display available to Sunshine while its lid is
+ closed, blanks the physical panel backlight, and preserves normal lid suspend
+ behaviour whenever the Quick Settings toggle is disabled.
+ .
+ The package includes a root-owned setup helper and Polkit policy so the
+ one-time UPower configuration can be completed through GNOME's graphical
+ authentication dialog. Removing the package rolls that configuration back.

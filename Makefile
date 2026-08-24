@@ -2,6 +2,7 @@ UUID = lidstream@kevinzhow.com
 SYSTEM_SETUP = $(CURDIR)/system/configure-upower
 SUNSHINE_SETUP = $(CURDIR)/user/configure-sunshine
 HELPER_RELOAD = $(CURDIR)/user/reload-lid-helper
+DEB_BUILD = $(CURDIR)/packaging/build-deb
 
 # Plain zip instead of `gnome-extensions pack`: same artifact (metadata.json
 # at the zip root), and pack segfaults on some builds (seen on GNOME 50.1)
@@ -9,6 +10,13 @@ pack:
 	mkdir -p dist
 	rm -f dist/$(UUID).shell-extension.zip
 	cd extension && zip -qr ../dist/$(UUID).shell-extension.zip extension.js lid-helper.js metadata.json
+
+deb:
+	"$(DEB_BUILD)"
+
+test: pack deb
+	"$(CURDIR)/tests/test-system-helper"
+	"$(CURDIR)/tests/test-deb"
 
 install: pack
 	gnome-extensions install --force dist/$(UUID).shell-extension.zip
@@ -32,4 +40,4 @@ setup-sunshine:
 sunshine-status:
 	@status=0; "$(SUNSHINE_SETUP)" status || status=$$?; test $$status -le 1
 
-.PHONY: pack install reload-helper setup-system remove-system system-status setup-sunshine sunshine-status
+.PHONY: pack deb test install reload-helper setup-system remove-system system-status setup-sunshine sunshine-status

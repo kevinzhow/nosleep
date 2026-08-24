@@ -2,7 +2,7 @@
 set -eu
 
 target=/etc/UPower/UPower.conf.d/90-lid-streaming.conf
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 source_file=$script_dir/90-lid-streaming.conf
 action=${1:-status}
 

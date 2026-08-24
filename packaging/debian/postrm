@@ -1,0 +1,77 @@
+#!/bin/sh
+set -e
+
+case ${1:-} in
+    remove|purge|disappear)
+        # Fallback for an interrupted/forced removal. The marker is created
+        # only after this package has adopted or installed the exact drop-in.
+        target=/etc/UPower/UPower.conf.d/90-lid-streaming.conf
+        state_dir=/var/lib/lid-streaming
+        managed_marker=$state_dir/upower-managed
+
+        if [ -d /run/systemd/system ]; then
+            guard_unit=lid-streaming-package-postrm-$$.service
+            systemd-run --quiet --collect \
+                --unit="$guard_unit" \
+                --description="Protect Lid Streaming package removal" \
+                --property=RuntimeMaxSec=30s \
+                systemd-inhibit \
+                    --what=handle-lid-switch \
+                    --who=lid-streaming-package-removal \
+                    --why="finish removing closed-lid streaming safely" \
+                    --mode=block \
+                    sleep infinity
+
+            guard_ready=0
+            attempts=0
+            while [ "$attempts" -lt 100 ]; do
+                guard_pid=$(systemctl show "$guard_unit" \
+                    --property=MainPID --value 2>/dev/null || true)
+                if [ -n "$guard_pid" ] && [ "$guard_pid" != 0 ] && \
+                    systemd-inhibit --list --no-legend --no-pager 2>/dev/null | \
+                        awk -v pid="$guard_pid" '
+                            $1 == "lid-streaming-package-removal" &&
+                            $4 == pid && $6 == "handle-lid-switch" { found = 1 }
+                            END { exit !found }
+                        '; then
+                    guard_ready=1
+                    break
+                fi
+                attempts=$((attempts + 1))
+                sleep 0.05
+            done
+            if [ "$guard_ready" -ne 1 ]; then
+                echo "postrm: could not acquire the Lid Streaming removal inhibitor" >&2
+                exit 1
+            fi
+
+            # Files are already gone at postrm time, so this second pass also
+            # closes a click/race between prerm and package extraction.
+            for user_runtime_dir in /run/user/[0-9]*; do
+                [ -d "$user_runtime_dir" ] || continue
+                user_id=${user_runtime_dir##*/}
+                case $user_id in
+                    ''|*[!0-9]*) continue ;;
+                esac
+                for unit in lid-streaming.service lid-streaming-handover.service; do
+                    if systemctl --user --machine="$user_id@.host" \
+                        is-active --quiet "$unit" 2>/dev/null; then
+                        systemctl --user --machine="$user_id@.host" \
+                            stop "$unit"
+                    fi
+                done
+            done
+        fi
+
+        if [ -e "$managed_marker" ]; then
+            rm -f -- "$target"
+            if [ -d /run/systemd/system ]; then
+                deb-systemd-invoke restart upower.service
+            fi
+            rm -f -- "$managed_marker"
+            rmdir -- "$state_dir" 2>/dev/null || true
+        fi
+        ;;
+esac
+
+exit 0

@@ -1,0 +1,216 @@
+#!/bin/sh
+set -eu
+
+target=/etc/UPower/UPower.conf.d/90-lid-streaming.conf
+source_file=/usr/share/lid-streaming/90-lid-streaming.conf
+state_dir=/var/lib/lid-streaming
+managed_marker=$state_dir/upower-managed
+action=${1:-status}
+removal_guard_unit=lid-streaming-package-removal-$$.service
+
+require_root() {
+    if [ "$(id -u)" -ne 0 ]; then
+        echo "lid-streaming-setup: '$action' requires administrator authorization" >&2
+        exit 1
+    fi
+}
+
+require_source() {
+    if [ ! -f "$source_file" ]; then
+        echo "lid-streaming-setup: packaged configuration is missing: $source_file" >&2
+        exit 1
+    fi
+}
+
+mark_managed() {
+    install -d -m 0755 "$state_dir"
+    install -m 0644 /dev/null "$managed_marker"
+}
+
+restart_upower() {
+    if [ -d /run/systemd/system ]; then
+        /usr/bin/systemctl restart upower.service
+    fi
+}
+
+start_removal_guard() {
+    if [ ! -d /run/systemd/system ]; then
+        return
+    fi
+
+    /usr/bin/systemd-run --quiet --collect \
+        --unit="$removal_guard_unit" \
+        --description="Protect Lid Streaming package removal" \
+        --property=RuntimeMaxSec=30s \
+        /usr/bin/systemd-inhibit \
+            --what=handle-lid-switch \
+            --who=lid-streaming-package-removal \
+            --why="finish removing closed-lid streaming safely" \
+            --mode=block \
+            /usr/bin/sleep infinity
+
+    attempts=0
+    while [ "$attempts" -lt 100 ]; do
+        guard_pid=$(/usr/bin/systemctl show "$removal_guard_unit" \
+            --property=MainPID --value 2>/dev/null || true)
+        if [ -n "$guard_pid" ] && [ "$guard_pid" != 0 ] && \
+            /usr/bin/systemd-inhibit --list --no-legend --no-pager 2>/dev/null | \
+                awk -v pid="$guard_pid" '
+                    $1 == "lid-streaming-package-removal" &&
+                    $4 == pid && $6 == "handle-lid-switch" { found = 1 }
+                    END { exit !found }
+                '; then
+            return
+        fi
+        attempts=$((attempts + 1))
+        sleep 0.05
+    done
+
+    /usr/bin/systemctl stop "$removal_guard_unit" >/dev/null 2>&1 || true
+    echo "lid-streaming-setup: could not acquire the package-removal lid inhibitor" >&2
+    exit 1
+}
+
+stop_user_helpers() {
+    if [ ! -d /run/systemd/system ]; then
+        return
+    fi
+
+    for user_runtime_dir in /run/user/[0-9]*; do
+        [ -d "$user_runtime_dir" ] || continue
+        user_id=${user_runtime_dir##*/}
+        case $user_id in
+            ''|*[!0-9]*) continue ;;
+        esac
+
+        for unit in lid-streaming.service lid-streaming-handover.service; do
+            if /usr/bin/systemctl --user --machine="$user_id@.host" \
+                is-active --quiet "$unit" 2>/dev/null; then
+                /usr/bin/systemctl --user --machine="$user_id@.host" \
+                    stop "$unit"
+            fi
+        done
+    done
+}
+
+install_config() {
+    require_root
+    require_source
+
+    target_was_present=0
+    marker_was_present=0
+    [ ! -e "$target" ] || target_was_present=1
+    [ ! -e "$managed_marker" ] || marker_was_present=1
+
+    if [ -e "$target" ] && ! cmp -s "$source_file" "$target"; then
+        echo "lid-streaming-setup: refusing to overwrite a different $target" >&2
+        exit 1
+    fi
+
+    target_dir=${target%/*}
+    install -d -m 0755 "$target_dir"
+    temporary=$(mktemp "$target_dir/.90-lid-streaming.conf.XXXXXX")
+    trap 'rm -f -- "$temporary"' EXIT HUP INT TERM
+    install -m 0644 "$source_file" "$temporary"
+    mv -fT -- "$temporary" "$target"
+    trap - EXIT HUP INT TERM
+
+    # Mark before restarting so any pre-existing managed configuration remains
+    # recoverable. A newly created file and marker are rolled back together if
+    # UPower cannot apply the setting.
+    mark_managed
+    if ! restart_upower; then
+        if [ "$target_was_present" -eq 0 ]; then
+            rm -f -- "$target"
+        fi
+        if [ "$marker_was_present" -eq 0 ]; then
+            rm -f -- "$managed_marker"
+            rmdir -- "$state_dir" 2>/dev/null || true
+        fi
+        echo "lid-streaming-setup: UPower restart failed; the new configuration was rolled back" >&2
+        exit 1
+    fi
+    echo "Lid Streaming system configuration installed."
+}
+
+uninstall_config() {
+    require_root
+
+    # Stopping the user helper would otherwise expose a closed-lid suspend
+    # window in the middle of dpkg. This system inhibitor survives this helper
+    # for at most 30 seconds, long enough for dpkg's postrm to complete.
+    start_removal_guard
+    stop_user_helpers
+
+    managed=0
+    if [ -e "$managed_marker" ]; then
+        managed=1
+    elif [ -f "$source_file" ] && [ -e "$target" ] && \
+        cmp -s "$source_file" "$target"; then
+        # Adopt the exact configuration written by releases that predate the
+        # Debian package so package removal also cleans up that installation.
+        mark_managed
+        managed=1
+    fi
+
+    if [ "$managed" -eq 0 ]; then
+        if [ -e "$target" ]; then
+            echo "Lid Streaming did not create the different $target; leaving it unchanged."
+        else
+            echo "Lid Streaming system configuration is not installed."
+        fi
+        return
+    fi
+
+    rm -f -- "$target"
+    # Restart before deleting the marker. A failed restart makes the package
+    # removal retryable instead of silently leaving IgnoreLid active in the
+    # already-running UPower daemon.
+    restart_upower
+    rm -f -- "$managed_marker"
+    rmdir -- "$state_dir" 2>/dev/null || true
+    echo "Lid Streaming system configuration removed."
+}
+
+adopt_config() {
+    require_root
+    require_source
+
+    if [ -e "$target" ] && cmp -s "$source_file" "$target"; then
+        mark_managed
+        echo "Existing Lid Streaming system configuration adopted."
+    fi
+}
+
+status() {
+    require_source
+
+    if [ -e "$target" ] && cmp -s "$source_file" "$target"; then
+        echo "installed"
+    elif [ -e "$target" ]; then
+        echo "modified"
+        exit 2
+    else
+        echo "not installed"
+        exit 1
+    fi
+}
+
+case $action in
+    install)
+        install_config
+        ;;
+    uninstall)
+        uninstall_config
+        ;;
+    adopt)
+        adopt_config
+        ;;
+    status)
+        status
+        ;;
+    *)
+        echo "usage: $0 {install|uninstall|status}" >&2
+        exit 2
+        ;;
+esac

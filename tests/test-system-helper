@@ -1,0 +1,163 @@
+#!/bin/sh
+set -eu
+
+repo_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+
+for command in bwrap fakeroot; do
+    if ! command -v "$command" >/dev/null 2>&1; then
+        echo "test-system-helper: $command is required" >&2
+        exit 77
+    fi
+done
+
+sandbox=$(mktemp -d "${TMPDIR:-/tmp}/lid-streaming-helper-test.XXXXXX")
+cleanup() {
+    chmod -R u+w "$sandbox" 2>/dev/null || true
+    rm -rf -- "$sandbox"
+}
+trap cleanup EXIT HUP INT TERM
+
+reset_sandbox() {
+    rm -rf -- "${sandbox:?}/etc" "$sandbox/usr-share" \
+        "$sandbox/usr-libexec" "$sandbox/var-lib"
+    mkdir -p \
+        "$sandbox/etc/UPower/UPower.conf.d" \
+        "$sandbox/usr-share/lid-streaming" \
+        "$sandbox/usr-libexec" \
+        "$sandbox/var-lib/lid-streaming"
+    install -m 0644 \
+        "$repo_dir/system/90-lid-streaming.conf" \
+        "$sandbox/usr-share/lid-streaming/90-lid-streaming.conf"
+    install -m 0755 \
+        "$repo_dir/system/lid-streaming-setup" \
+        "$sandbox/usr-libexec/lid-streaming-setup"
+}
+
+run_sandbox() {
+    bwrap \
+        --ro-bind / / \
+        --dev /dev \
+        --proc /proc \
+        --tmpfs /run \
+        --tmpfs /tmp \
+        --bind "$sandbox/etc/UPower" /etc/UPower \
+        --ro-bind "$sandbox/usr-share" /usr/share \
+        --ro-bind "$sandbox/usr-libexec" /usr/libexec \
+        --bind "$sandbox/var-lib" /var/lib \
+        --chdir "$repo_dir" \
+        "$@"
+}
+
+run_root() {
+    run_sandbox fakeroot "$@"
+}
+
+run_root_with_failed_systemctl() {
+    failed_systemctl=$sandbox/failed-systemctl
+    printf '%s\n' '#!/bin/sh' 'exit 1' > "$failed_systemctl"
+    chmod 0755 "$failed_systemctl"
+
+    bwrap \
+        --ro-bind / / \
+        --dev /dev \
+        --proc /proc \
+        --tmpfs /run \
+        --dir /run/systemd \
+        --dir /run/systemd/system \
+        --tmpfs /tmp \
+        --bind "$sandbox/etc/UPower" /etc/UPower \
+        --ro-bind "$sandbox/usr-share" /usr/share \
+        --ro-bind "$sandbox/usr-libexec" /usr/libexec \
+        --ro-bind "$failed_systemctl" /usr/bin/systemctl \
+        --bind "$sandbox/var-lib" /var/lib \
+        --chdir "$repo_dir" \
+        fakeroot "$@"
+}
+
+assert_exists() {
+    if [ ! -e "$1" ]; then
+        echo "test-system-helper: expected $1 to exist" >&2
+        exit 1
+    fi
+}
+
+assert_absent() {
+    if [ -e "$1" ]; then
+        echo "test-system-helper: expected $1 to be absent" >&2
+        exit 1
+    fi
+}
+
+target=$sandbox/etc/UPower/UPower.conf.d/90-lid-streaming.conf
+marker=$sandbox/var-lib/lid-streaming/upower-managed
+source_file=$sandbox/usr-share/lid-streaming/90-lid-streaming.conf
+
+# Unprivileged callers cannot change system state.
+reset_sandbox
+if run_sandbox ./system/lid-streaming-setup install >/dev/null 2>&1; then
+    echo "test-system-helper: unprivileged install unexpectedly succeeded" >&2
+    exit 1
+fi
+assert_absent "$target"
+
+# Normal install is idempotent and normal uninstall removes both file and marker.
+run_root ./system/lid-streaming-setup install
+assert_exists "$target"
+assert_exists "$marker"
+cmp -s "$source_file" "$target"
+[ "$(run_sandbox ./system/lid-streaming-setup status)" = installed ]
+run_root ./system/lid-streaming-setup install
+run_root ./system/lid-streaming-setup uninstall
+assert_absent "$target"
+assert_absent "$marker"
+
+# A failed UPower restart rolls back a newly created config and marker.
+reset_sandbox
+if run_root_with_failed_systemctl \
+    ./system/lid-streaming-setup install >/dev/null 2>&1; then
+    echo "test-system-helper: install succeeded despite a failed UPower restart" >&2
+    exit 1
+fi
+assert_absent "$target"
+assert_absent "$marker"
+
+# A pre-existing conflicting file is neither overwritten nor removed.
+reset_sandbox
+printf '%s\n' '[UPower]' 'IgnoreLid=false' > "$target"
+if run_root ./system/lid-streaming-setup install >/dev/null 2>&1; then
+    echo "test-system-helper: conflicting install unexpectedly succeeded" >&2
+    exit 1
+fi
+run_root ./system/lid-streaming-setup uninstall
+assert_exists "$target"
+grep -Fqx 'IgnoreLid=false' "$target"
+
+# A managed file is removed even if it was modified after installation.
+reset_sandbox
+run_root ./system/lid-streaming-setup install
+printf '%s\n' '[UPower]' 'IgnoreLid=false' > "$target"
+run_root ./system/lid-streaming-setup uninstall
+assert_absent "$target"
+assert_absent "$marker"
+
+# postinst adopts the exact legacy file; upgrade preserves it; remove rolls it back.
+reset_sandbox
+install -m 0644 "$source_file" "$target"
+run_root ./packaging/debian/postinst configure
+assert_exists "$marker"
+run_root ./packaging/debian/prerm upgrade
+assert_exists "$target"
+assert_exists "$marker"
+run_root ./packaging/debian/prerm remove
+assert_absent "$target"
+assert_absent "$marker"
+
+# postrm is a final fallback after package files are gone.
+reset_sandbox
+printf '%s\n' '[UPower]' 'IgnoreLid=false' > "$target"
+install -m 0644 /dev/null "$marker"
+run_root ./packaging/debian/postrm remove
+assert_absent "$target"
+assert_absent "$marker"
+
+echo "system helper tests: passed"

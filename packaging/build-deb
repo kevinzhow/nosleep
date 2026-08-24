@@ -1,0 +1,70 @@
+#!/bin/sh
+set -eu
+umask 022
+
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+repo_dir=$(CDPATH='' cd -- "$script_dir/.." && pwd)
+package_name=gnome-shell-extension-lid-streaming
+extension_uuid=lidstream@kevinzhow.com
+version=$(sed -n 's/^[[:space:]]*"version-name":[[:space:]]*"\([^"]*\)".*/\1/p' \
+    "$repo_dir/extension/metadata.json")
+
+if [ -z "$version" ]; then
+    echo "build-deb: cannot read version-name from extension/metadata.json" >&2
+    exit 1
+fi
+
+package_version=$version-1
+stage=$(mktemp -d "${TMPDIR:-/tmp}/lid-streaming-deb.XXXXXX")
+chmod 0755 "$stage"
+cleanup() {
+    chmod -R u+w "$stage" 2>/dev/null || true
+    rm -rf -- "$stage"
+}
+trap cleanup EXIT HUP INT TERM
+
+install -d "$stage/DEBIAN"
+sed "s/@VERSION@/$package_version/g" \
+    "$script_dir/debian/control.in" > "$stage/DEBIAN/control"
+install -m 0755 "$script_dir/debian/postinst" "$stage/DEBIAN/postinst"
+install -m 0755 "$script_dir/debian/prerm" "$stage/DEBIAN/prerm"
+install -m 0755 "$script_dir/debian/postrm" "$stage/DEBIAN/postrm"
+
+extension_dir=$stage/usr/share/gnome-shell/extensions/$extension_uuid
+install -d "$extension_dir"
+install -m 0644 \
+    "$repo_dir/extension/extension.js" \
+    "$repo_dir/extension/lid-helper.js" \
+    "$repo_dir/extension/metadata.json" \
+    "$extension_dir/"
+
+install -D -m 0755 \
+    "$repo_dir/system/lid-streaming-setup" \
+    "$stage/usr/libexec/lid-streaming-setup"
+install -D -m 0644 \
+    "$repo_dir/system/90-lid-streaming.conf" \
+    "$stage/usr/share/lid-streaming/90-lid-streaming.conf"
+install -D -m 0644 \
+    "$repo_dir/system/com.github.kevinzhow.lidstream.policy" \
+    "$stage/usr/share/polkit-1/actions/com.github.kevinzhow.lidstream.policy"
+install -D -m 0644 \
+    "$script_dir/com.github.kevinzhow.lidstream.metainfo.xml" \
+    "$stage/usr/share/metainfo/com.github.kevinzhow.lidstream.metainfo.xml"
+
+doc_dir=$stage/usr/share/doc/$package_name
+install -d "$doc_dir"
+install -m 0644 "$repo_dir/README.md" "$doc_dir/README.md"
+install -m 0644 "$script_dir/debian/copyright" "$doc_dir/copyright"
+gzip -n -9 -c "$script_dir/debian/changelog" > "$doc_dir/changelog.Debian.gz"
+
+install -D -m 0644 \
+    "$script_dir/debian/lintian-overrides" \
+    "$stage/usr/share/lintian/overrides/$package_name"
+
+(cd "$stage" && find usr -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
+
+install -d "$repo_dir/dist"
+output=$repo_dir/dist/${package_name}_${package_version}_all.deb
+rm -f -- "$output"
+dpkg-deb --root-owner-group --build "$stage" "$output"
+echo "$output"
