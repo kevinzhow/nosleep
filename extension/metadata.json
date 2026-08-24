@@ -1,10 +1,11 @@
 {
-  "uuid": "nosleep@ilyasturki.com",
-  "name": "Nosleep",
-  "description": "Two Quick Settings toggles (plus a companion CLI): \"Stay Awake\" blocks suspend and lid-switch sleep, and \"Keep Screen On\" blocks GNOME idle so the screen never blanks or locks. Each holds its inhibitor in its own transient systemd user unit — the single source of truth, so a toggle can never desync from the real inhibitor and normal behavior returns on logout.",
-  "shell-version": ["45", "46", "47", "48", "49", "50"],
+  "uuid": "lidstream@kevinzhow.com",
+  "name": "Lid Streaming",
+  "description": "Keep the built-in display available for remote capture while the laptop lid is closed. The single Quick Settings toggle blocks only the automatic lid-switch action; it does not prevent manual suspend, idle, locking, or control streaming applications.",
+  "shell-version": ["50"],
   "session-modes": ["user", "unlock-dialog"],
-  "url": "https://github.com/ilyasturki/nosleep",
-  "gettext-domain": "nosleep@ilyasturki.com",
-  "version-name": "1.0.2"
+  "url": "https://github.com/kevinzhow/nosleep",
+  "gettext-domain": "lidstream@kevinzhow.com",
+  "version": 1,
+  "version-name": "0.1.0"
 }

@@ -1,0 +1,58 @@
+#!/bin/sh
+set -eu
+
+target=/etc/UPower/UPower.conf.d/90-lid-streaming.conf
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+source_file=$script_dir/90-lid-streaming.conf
+action=${1:-status}
+
+if [ "$action" != status ] && [ "$(id -u)" -ne 0 ]; then
+    echo "configure-upower: '$action' must run as root" >&2
+    exit 1
+fi
+
+restart_upower() {
+    systemctl restart upower.service
+}
+
+case "$action" in
+    install)
+        if [ -e "$target" ] && ! cmp -s "$source_file" "$target"; then
+            echo "configure-upower: refusing to overwrite modified $target" >&2
+            exit 1
+        fi
+
+        install -D -m 0644 "$source_file" "$target"
+        restart_upower
+        echo "Lid Streaming UPower configuration installed."
+        ;;
+    uninstall)
+        if [ ! -e "$target" ]; then
+            echo "Lid Streaming UPower configuration is not installed."
+            exit 0
+        fi
+        if ! cmp -s "$source_file" "$target"; then
+            echo "configure-upower: refusing to remove modified $target" >&2
+            exit 1
+        fi
+
+        rm -- "$target"
+        restart_upower
+        echo "Lid Streaming UPower configuration removed."
+        ;;
+    status)
+        if [ -e "$target" ] && cmp -s "$source_file" "$target"; then
+            echo "installed"
+        elif [ -e "$target" ]; then
+            echo "modified"
+            exit 2
+        else
+            echo "not installed"
+            exit 1
+        fi
+        ;;
+    *)
+        echo "usage: $0 {install|uninstall|status}" >&2
+        exit 2
+        ;;
+esac

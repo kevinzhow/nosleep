@@ -1,97 +1,89 @@
-# nosleep
+# Lid Streaming
 
-Tell the machine to stay awake.
+A single-purpose GNOME Shell Quick Settings toggle for streaming from a
+laptop with its lid closed.
 
-A GNOME Quick Settings toggle and a CLI that block suspend and lid-switch
-sleep, plus a second toggle that keeps the screen on. Each is backed by a
-transient systemd user unit that *is* the state, so the controls can never
-desync from it — and because the CLI and sleep toggle share one unit, they
-can never disagree about whether the machine may sleep.
+When enabled, the built-in display stays in Mutter's active display layout so
+Sunshine can continue to capture it. The toggle blocks only logind's automatic
+`handle-lid-switch` action. It does **not** disable idle handling, prevent
+manual suspend, change screen-lock policy, or start and stop Sunshine.
 
-<p align="center">
-  <img src="docs/quick-settings.png" width="380"
-       alt="The Stay Awake toggle active in GNOME Quick Settings, with the indicator in the top bar">
-</p>
+This is a focused fork of [ilyasturki/nosleep](https://github.com/ilyasturki/nosleep).
 
-## Why another Caffeine?
+## Why a system setup step is required
 
-State. Most keep-awake tools hold the inhibitor inside their own process or
-track it in settings, and the two drift apart: a stale toggle, a lost
-inhibitor after a shell restart, a lock that outlives the session.
+There are two independent reactions to a closed lid:
 
-nosleep keeps no state at all. Turning it on creates a transient systemd
-user unit (`nosleep.service`) that holds a `systemd-inhibit` block lock on
-sleep and lid-close. The unit **is** the state:
+1. systemd-logind applies the configured lid action, normally suspend. The
+   extension blocks only this action with a transient `handle-lid-switch`
+   inhibitor while the toggle is on.
+2. Mutter treats the built-in monitor as unavailable whenever UPower reports
+   that the lid is closed. An inhibitor does not change this. The included
+   UPower drop-in sets `IgnoreLid=true`, allowing the monitor to remain active.
 
-- The toggles and indicator mirror their units over D-Bus, so they cannot
-  desync, even across `gnome-shell` restarts.
-- The unit dies on logout/reboot, so normal sleep behavior always comes
-  back on its own.
-- Anything can inspect or stop it: `systemctl --user status nosleep`.
-- The CLI and the extension are interchangeable: either can stop what the
-  other started, and the toggle lights up when a script enables it.
+GNOME Shell extensions cannot install system configuration themselves. The
+drop-in therefore requires one authenticated setup step. It remains installed,
+while the Quick Settings toggle controls the runtime behaviour. With the
+toggle off, logind receives the real hardware event and its normal lid policy
+still applies.
 
-**Scope.** *Stay Awake* blocks *sleep* (suspend and lid-close), not *idle* —
-it keeps the machine running through a download or a long job, but the screen
-may still blank and lock. *Keep Screen On* also blocks GNOME idle, so the
-screen never blanks or locks: a presentation mode. Use either, or both —
-block sleep but let the screen lock for security, or keep everything awake.
-Both work from the Quick Settings toggles and the CLI (`nosleep` and
-`nosleep screen`).
+## Install
 
-## CLI
+```sh
+git clone https://github.com/kevinzhow/nosleep.git
+cd nosleep
 
-```
-nosleep                # toggle stay-awake (blocks suspend + lid)
-nosleep 2h             # stay awake for 2 hours (also: 90m, 45s, 1d)
-nosleep on             # stay awake until turned off
-nosleep off
-nosleep status
+# One-time UPower setup; opens a PolicyKit authentication prompt.
+make setup-system
 
-nosleep screen         # toggle keep-screen-on (blocks GNOME idle)
-nosleep screen on      # keep the screen on until turned off
-nosleep screen 45m     # keep the screen on for 45 minutes
-nosleep screen off
-nosleep screen status
+# Install the GNOME Shell extension for the current user.
+make install
 ```
 
-Requires `bash` and systemd; `nosleep screen` also needs
-`gnome-session-inhibit`, which any GNOME session already provides. Install by
-dropping `bin/nosleep` on your `PATH`, or on Nix:
+Log out and back in after installing a new extension UUID, then enable it:
 
-```
-nix run github:ilyasturki/nosleep
+```sh
+gnome-extensions enable lidstream@kevinzhow.com
 ```
 
-## GNOME extension
+Open Quick Settings and turn on **Lid Streaming** before closing the lid.
+Runtime state can also be inspected with:
 
-Two Quick Settings toggles — "Stay Awake" (blocks suspend and lid-switch
-sleep) and "Keep Screen On" (blocks GNOME idle so the screen never blanks) —
-with a top-bar indicator while either is active. Both stay on the lock
-screen, so you can confirm or flip stay-awake without unlocking. Supports
-GNOME Shell 45 to 50.
-
-- From [extensions.gnome.org](https://extensions.gnome.org/extension/10230/nosleep/)
-- Manual: `make install`, then re-log and enable with
-  `gnome-extensions enable nosleep@ilyasturki.com`
-
-### NixOS / home-manager
-
-```nix
-inputs.nosleep.url = "github:ilyasturki/nosleep";
+```sh
+systemctl --user status lid-streaming.service
+systemd-inhibit --list
 ```
 
-```nix
-home.packages = [
-  inputs.nosleep.packages.${system}.default    # CLI
-  inputs.nosleep.packages.${system}.extension  # GNOME extension
-];
+The transient unit is collected on logout or reboot, so an abandoned toggle
+cannot permanently inhibit the lid action.
+
+## Remove
+
+Disable or uninstall the extension, then remove the UPower drop-in:
+
+```sh
+gnome-extensions disable lidstream@kevinzhow.com
+gnome-extensions uninstall lidstream@kevinzhow.com
+make remove-system
 ```
 
-## Credits
+The removal step only deletes the exact file installed by this repository. It
+refuses to overwrite or remove a locally modified file.
 
-The coffee-cup icon is from the [Caffeine GNOME Shell extension](https://github.com/eonpatapon/gnome-shell-extension-caffeine)
-by eonpatapon, reused under GPL-2.0.
+## Scope and hardware notes
+
+- This extension does not hold a GNOME idle inhibitor. Normal keyboard,
+  pointer, and controller input forwarded by Moonlight should keep the session
+  active according to the existing desktop policy.
+- It does not manage the panel backlight. On many laptops the firmware or
+  display hardware turns the backlight off when the lid closes. Backlight
+  behaviour is hardware-specific and intentionally separate from the capture
+  path.
+- The setup uses UPower's `UPower.conf.d` drop-in support. It is intended for
+  current UPower releases, including Ubuntu 26.04's UPower 1.91.
+- If logind has been configured globally to ignore the lid, turning this
+  extension off cannot restore a suspend policy that logind itself no longer
+  has.
 
 ## License
 

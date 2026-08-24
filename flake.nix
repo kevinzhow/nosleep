@@ -1,5 +1,5 @@
 {
-  description = "Tell the machine to stay awake — transient systemd unit inhibitor with a GNOME Quick Settings toggle and a CLI";
+  description = "Keep a laptop's built-in display available for streaming with the lid closed";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -18,34 +18,20 @@
           pkgs = nixpkgs.legacyPackages.${system};
         in
         rec {
-          default = nosleep;
-
-          nosleep = pkgs.writeShellApplication {
-            name = "nosleep";
-            runtimeInputs = [
-              pkgs.systemd
-              pkgs.coreutils
-              # `nosleep screen` calls gnome-session-inhibit, deliberately NOT
-              # declared here: it ships only inside gnome-session, whose closure
-              # is ~2 GiB. writeShellApplication prepends to PATH, so the running
-              # GNOME session (which always has the binary) provides it; the
-              # script errors cleanly if it is ever missing.
-            ];
-            text = builtins.readFile ./bin/nosleep;
-          };
+          default = extension;
 
           extension = pkgs.stdenvNoCC.mkDerivation {
-            pname = "gnome-shell-extension-nosleep";
-            version = "1.0.2";
+            pname = "gnome-shell-extension-lid-streaming";
+            version = "0.1.0";
             src = ./extension;
             installPhase = ''
               runHook preInstall
-              ext="$out/share/gnome-shell/extensions/nosleep@ilyasturki.com"
+              ext="$out/share/gnome-shell/extensions/lidstream@kevinzhow.com"
               mkdir -p "$ext"
-              cp -r extension.js metadata.json icons "$ext/"
+              cp extension.js metadata.json "$ext/"
               runHook postInstall
             '';
-            passthru.extensionUuid = "nosleep@ilyasturki.com";
+            passthru.extensionUuid = "lidstream@kevinzhow.com";
           };
         }
       );
