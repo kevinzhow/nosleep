@@ -6,6 +6,7 @@ script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo_dir=$(CDPATH='' cd -- "$script_dir/.." && pwd)
 package_name=gnome-shell-extension-lid-streaming
 extension_uuid=lidstream@kevinzhow.com
+ubuntu_release=26.04
 version=$(sed -n 's/^[[:space:]]*"version-name":[[:space:]]*"\([^"]*\)".*/\1/p' \
     "$repo_dir/extension/metadata.json")
 
@@ -64,7 +65,7 @@ install -D -m 0644 \
 (cd "$stage" && find usr -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
 
 install -d "$repo_dir/dist"
-output=$repo_dir/dist/${package_name}_${package_version}_all.deb
+output=$repo_dir/dist/${package_name}_${package_version}_ubuntu${ubuntu_release}_all.deb
 rm -f -- "$output"
 dpkg-deb --root-owner-group --build "$stage" "$output"
 echo "$output"

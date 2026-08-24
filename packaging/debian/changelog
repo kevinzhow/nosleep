@@ -1,3 +1,9 @@
+gnome-shell-extension-lid-streaming (0.4.1-1) unstable; urgency=medium
+
+  * Label the Debian package filename for its Ubuntu 26.04 target.
+
+ -- Kevin <kevinchou.c@gmail.com>  Tue, 25 Aug 2026 02:08:30 +0800
+
 gnome-shell-extension-lid-streaming (0.4.0-1) unstable; urgency=medium
 
   * Add graphical Polkit-backed first-use system configuration.

@@ -47,7 +47,8 @@ still receives the real hardware event and applies its normal lid policy.
 
 ### Debian package (recommended)
 
-Download `gnome-shell-extension-lid-streaming_0.4.0-1_all.deb` from the
+Download
+`gnome-shell-extension-lid-streaming_0.4.1-1_ubuntu26.04_all.deb` from the
 project release, open it in the system Software application, and select
 **Install**. No terminal is required.
 

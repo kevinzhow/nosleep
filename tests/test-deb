@@ -4,9 +4,10 @@ set -eu
 repo_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 package_name=gnome-shell-extension-lid-streaming
 extension_uuid=lidstream@kevinzhow.com
+ubuntu_release=26.04
 version=$(sed -n 's/^[[:space:]]*"version-name":[[:space:]]*"\([^"]*\)".*/\1/p' \
     "$repo_dir/extension/metadata.json")
-deb=$repo_dir/dist/${package_name}_${version}-1_all.deb
+deb=$repo_dir/dist/${package_name}_${version}-1_ubuntu${ubuntu_release}_all.deb
 
 if [ ! -f "$deb" ]; then
     echo "test-deb: build $deb first" >&2

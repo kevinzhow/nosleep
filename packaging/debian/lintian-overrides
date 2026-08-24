@@ -1,7 +1,3 @@
-# This package is distributed directly through GitHub Releases rather than
-# uploaded to Debian, so there is no Debian ITP bug for the first release.
-gnome-shell-extension-lid-streaming: initial-upload-closes-no-bugs
-
 # The stopped services are per-user transient units created at runtime, not
 # package-owned unit files; deb-systemd-invoke cannot address another user's
 # systemd manager or these dynamic units.
