@@ -28,7 +28,7 @@
               runHook preInstall
               ext="$out/share/gnome-shell/extensions/lidstream@kevinzhow.com"
               mkdir -p "$ext"
-              cp extension.js metadata.json "$ext/"
+              cp extension.js lid-helper.js metadata.json "$ext/"
               runHook postInstall
             '';
             passthru.extensionUuid = "lidstream@kevinzhow.com";

@@ -6,7 +6,7 @@ SYSTEM_SETUP = $(CURDIR)/system/configure-upower
 pack:
 	mkdir -p dist
 	rm -f dist/$(UUID).shell-extension.zip
-	cd extension && zip -qr ../dist/$(UUID).shell-extension.zip extension.js metadata.json
+	cd extension && zip -qr ../dist/$(UUID).shell-extension.zip extension.js lid-helper.js metadata.json
 
 install: pack
 	gnome-extensions install --force dist/$(UUID).shell-extension.zip

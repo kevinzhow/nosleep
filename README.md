@@ -4,15 +4,17 @@ A single-purpose GNOME Shell Quick Settings toggle for streaming from a
 laptop with its lid closed.
 
 When enabled, the built-in display stays in Mutter's active display layout so
-Sunshine can continue to capture it. The toggle blocks only logind's automatic
-`handle-lid-switch` action. It does **not** disable idle handling, prevent
-manual suspend, change screen-lock policy, or start and stop Sunshine.
+Sunshine can continue to capture it, while the physical panel backlight is set
+to zero. Opening the lid or turning the toggle off restores the previous
+brightness. The toggle blocks only logind's automatic `handle-lid-switch`
+action. It does **not** disable idle handling, prevent manual suspend, change
+screen-lock policy, or start and stop Sunshine.
 
 This is a focused fork of [ilyasturki/nosleep](https://github.com/ilyasturki/nosleep).
 
 ## Why a system setup step is required
 
-There are two independent reactions to a closed lid:
+There are three independent parts to closed-lid streaming:
 
 1. systemd-logind applies the configured lid action, normally suspend. The
    extension blocks only this action with a transient `handle-lid-switch`
@@ -20,6 +22,10 @@ There are two independent reactions to a closed lid:
 2. Mutter treats the built-in monitor as unavailable whenever UPower reports
    that the lid is closed. An inhibitor does not change this. The included
    UPower drop-in sets `IgnoreLid=true`, allowing the monitor to remain active.
+3. Ignoring the lid also leaves this laptop's panel backlight on. The transient
+   user unit reads the real lid state from logind and uses the active logind
+   session's `SetBrightness` method to save, blank, and restore the backlight.
+   Setting brightness to zero does not turn off the KMS output or DPMS.
 
 GNOME Shell extensions cannot install system configuration themselves. The
 drop-in therefore requires one authenticated setup step. It remains installed,
@@ -54,8 +60,10 @@ systemctl --user status lid-streaming.service
 systemd-inhibit --list
 ```
 
-The transient unit is collected on logout or reboot, so an abandoned toggle
-cannot permanently inhibit the lid action.
+The transient unit owns both the inhibitor and backlight lifecycle. It stores
+the saved brightness under the user's runtime directory before blanking and
+restores it before the unit stops. The unit is collected on logout or reboot,
+so an abandoned toggle cannot permanently inhibit the lid action.
 
 ## Remove
 
@@ -75,10 +83,9 @@ refuses to overwrite or remove a locally modified file.
 - This extension does not hold a GNOME idle inhibitor. Normal keyboard,
   pointer, and controller input forwarded by Moonlight should keep the session
   active according to the existing desktop policy.
-- It does not manage the panel backlight. On many laptops the firmware or
-  display hardware turns the backlight off when the lid closes. Backlight
-  behaviour is hardware-specific and intentionally separate from the capture
-  path.
+- It sets each `/sys/class/backlight` device to zero through logind while the
+  lid is closed, without writing privileged sysfs files directly. The previous
+  value is restored on lid-open and on a normal unit stop.
 - The setup uses UPower's `UPower.conf.d` drop-in support. It is intended for
   current UPower releases, including Ubuntu 26.04's UPower 1.91.
 - If logind has been configured globally to ignore the lid, turning this

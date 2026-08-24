@@ -1,8 +1,9 @@
 // A single-purpose lid-streaming toggle.
 //
-// Enabling the toggle creates a transient systemd user unit that blocks only
-// logind's handle-lid-switch action. It deliberately does not inhibit manual
-// suspend, GNOME idle, screen locking, or any Sunshine lifecycle operation.
+// Enabling the toggle creates a transient systemd user unit whose helper holds
+// only logind's handle-lid-switch lock and blanks/restores the panel backlight.
+// It deliberately does not inhibit manual suspend, GNOME idle, screen locking,
+// or any Sunshine lifecycle operation.
 //
 // Mutter normally marks the built-in monitor unavailable while UPower reports
 // a closed lid. The companion UPower drop-in makes Mutter keep that monitor in
@@ -96,11 +97,12 @@ function isIgnoreLidConfigured() {
 }
 
 class LidStreamingToggle {
-    constructor(bus, cancellable, indicator) {
+    constructor(bus, cancellable, indicator, helperPath) {
         this._bus = bus;
         this._cancellable = cancellable;
         this._indicator = indicator;
         this._unitPath = unitObjectPath(UNIT);
+        this._helperPath = helperPath;
         this._startRetryId = 0;
 
         const gicon = Gio.icon_new_for_string('video-display-symbolic');
@@ -144,7 +146,7 @@ class LidStreamingToggle {
     _updateSetupStatus() {
         this._configured = isIgnoreLidConfigured();
         this.toggle.subtitle = this._configured
-            ? _('Keeps the internal display available when closed')
+            ? _('Keeps display active and blanks its backlight')
             : _('System setup required');
     }
 
@@ -251,23 +253,18 @@ class LidStreamingToggle {
     }
 
     _startUnit(mayRetry = true) {
-        const inhibit = GLib.find_program_in_path('systemd-inhibit');
-        const sleep = GLib.find_program_in_path('sleep');
-        if (!inhibit || !sleep) {
+        const gjs = GLib.find_program_in_path('gjs');
+        if (!gjs) {
             Main.notifyError(
                 _('Lid Streaming could not start'),
-                _('systemd-inhibit or sleep was not found.'));
+                _('gjs was not found.'));
             return;
         }
 
         const argv = [
-            inhibit,
-            '--what=handle-lid-switch',
-            '--mode=block',
-            '--who=lid-streaming',
-            '--why=keep the internal display available for remote streaming',
-            sleep,
-            'infinity',
+            gjs,
+            '-m',
+            this._helperPath,
         ];
 
         this._managerCall(
@@ -277,7 +274,7 @@ class LidStreamingToggle {
                 'replace',
                 [
                     ['Description', new GLib.Variant(
-                        's', 'Hold the lid-switch inhibitor for remote streaming')],
+                        's', 'Handle lid streaming and panel backlight')],
                     ['CollectMode', new GLib.Variant('s', 'inactive-or-failed')],
                     ['ExecStart', new GLib.Variant('a(sasb)', [[argv[0], argv, false]])],
                 ],
@@ -319,7 +316,7 @@ class LidStreamingToggle {
 
 const LidStreamingIndicator = GObject.registerClass(
 class LidStreamingIndicator extends SystemIndicator {
-    constructor() {
+    constructor(extensionObject) {
         super();
 
         this._bus = Gio.DBus.session;
@@ -349,7 +346,8 @@ class LidStreamingIndicator extends SystemIndicator {
         this._lidToggle = new LidStreamingToggle(
             this._bus,
             this._cancellable,
-            this._addIndicator());
+            this._addIndicator(),
+            `${extensionObject.path}/lid-helper.js`);
         this.quickSettingsItems.push(this._lidToggle.toggle);
     }
 
@@ -362,7 +360,7 @@ class LidStreamingIndicator extends SystemIndicator {
 
 export default class LidStreamingExtension extends Extension {
     enable() {
-        this._indicator = new LidStreamingIndicator();
+        this._indicator = new LidStreamingIndicator(this);
         Main.panel.statusArea.quickSettings.addExternalIndicator(this._indicator);
     }
 
