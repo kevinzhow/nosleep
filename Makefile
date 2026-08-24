@@ -12,12 +12,12 @@ install: pack
 	gnome-extensions install --force dist/$(UUID).shell-extension.zip
 
 setup-system:
-	pkexec "$(SYSTEM_SETUP)" install
+	sudo "$(SYSTEM_SETUP)" install
 
 remove-system:
-	pkexec "$(SYSTEM_SETUP)" uninstall
+	sudo "$(SYSTEM_SETUP)" uninstall
 
 system-status:
-	@"$(SYSTEM_SETUP)" status
+	@status=0; "$(SYSTEM_SETUP)" status || status=$$?; test $$status -le 1
 
 .PHONY: pack install setup-system remove-system system-status

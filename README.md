@@ -33,7 +33,7 @@ still applies.
 git clone https://github.com/kevinzhow/nosleep.git
 cd nosleep
 
-# One-time UPower setup; opens a PolicyKit authentication prompt.
+# One-time UPower setup; asks for your sudo password in the terminal.
 make setup-system
 
 # Install the GNOME Shell extension for the current user.
