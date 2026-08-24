@@ -7,14 +7,16 @@ When enabled, the built-in display stays in Mutter's active display layout so
 Sunshine can continue to capture it, while the physical panel backlight is set
 to zero. Opening the lid or turning the toggle off restores the previous
 brightness. The toggle blocks only logind's automatic `handle-lid-switch`
-action. It does **not** disable idle handling, prevent manual suspend, change
-screen-lock policy, or start and stop Sunshine.
+action. While the real lid is closed, it also inhibits GNOME display idle so
+the KMS output does not disappear between streaming sessions. Opening the lid
+restores the normal idle policy. It does **not** prevent manual suspend or
+manage Sunshine while the toggle is running.
 
 This is a focused fork of [ilyasturki/nosleep](https://github.com/ilyasturki/nosleep).
 
 ## Why a system setup step is required
 
-There are three independent parts to closed-lid streaming:
+There are four independent parts to closed-lid streaming:
 
 1. systemd-logind applies the configured lid action, normally suspend. The
    extension blocks only this action with a transient `handle-lid-switch`
@@ -26,6 +28,12 @@ There are three independent parts to closed-lid streaming:
    user unit reads the real lid state from logind and uses the active logind
    session's `SetBrightness` method to save, blank, and restore the backlight.
    Setting brightness to zero does not turn off the KMS output or DPMS.
+4. GNOME's normal idle blanking powers down the KMS output even though the
+   monitor remains in Mutter's logical layout. Sunshine then reports
+   `Couldn't find monitor` and Moonlight cannot reconnect to provide the input
+   that would wake it. The helper therefore holds GNOME's idle inhibitor only
+   while the real lid is closed and wakes an already-blanked output once when
+   entering that state.
 
 GNOME Shell extensions cannot install system configuration themselves. The
 drop-in therefore requires one authenticated setup step. It remains installed,
@@ -42,19 +50,38 @@ cd nosleep
 # One-time UPower setup; asks for your sudo password in the terminal.
 make setup-system
 
+# Pin Sunshine to unattended KMS capture; does not use sudo.
+make setup-sunshine
+
 # Install the GNOME Shell extension for the current user.
 make install
 ```
 
-Check that the system configuration is present:
+`make install` is also the safe update command. If Lid Streaming is already
+running, it first acquires a temporary lid and idle inhibitor, replaces the
+runtime helper, verifies that the new helper owns its lid inhibitor, and only
+then releases the temporary protection. This handover works with the physical
+lid either open or closed and does not require `sudo`.
+
+Check both one-time settings:
 
 ```sh
 make system-status
+make sunshine-status
 ```
 
-This command is read-only and never invokes `sudo`: `installed` means the
-UPower drop-in is ready, while `not installed` means that `make setup-system`
-still needs to be run.
+Both status commands are read-only and never invoke `sudo`. `make
+system-status` reports whether the UPower drop-in is installed. `make
+sunshine-status` verifies both `capture = kms` and Sunshine's KMS file
+capability.
+
+`make setup-sunshine` preserves all other Sunshine settings, changes only its
+active `capture` setting, and restarts Sunshine if it is currently running. It
+refuses to edit an ambiguous configuration containing multiple active
+`capture` entries. Pinning this value is important for an unattended host:
+automatic capture selection may choose XDG Desktop Portal, whose screen and
+remote-control permission dialog cannot be approved when nobody is physically
+at the laptop.
 
 ### Load the first local install without logging out (GNOME Shell 50)
 
@@ -99,18 +126,51 @@ extension without the Looking Glass step; enable it after logging back in:
 gnome-extensions enable lidstream@kevinzhow.com
 ```
 
+## Permissions and authorization prompts
+
+The extension itself runs entirely as the logged-in user. Installing it under
+`~/.local/share/gnome-shell/extensions`, holding the lid and GNOME idle
+inhibitors, and changing the active session's panel brightness do not require
+`sudo`, Polkit approval, or an XDG Desktop Portal permission dialog.
+
+The only privileged operation is `make setup-system`. It asks for the user's
+sudo password in the terminal because it installs one fixed UPower drop-in
+under `/etc/UPower/UPower.conf.d` and restarts UPower. This is a one-time setup;
+normal toggling, lid events, login, and reboot require no further elevation.
+
+`make setup-sunshine` is separate and unprivileged. Packaged Sunshine builds
+normally carry the `cap_sys_admin` file capability required by KMS; the script
+only verifies it and fails with a clear diagnostic if it is absent. It never
+grants capabilities itself. With `capture = kms`, Sunshine does not request
+GNOME screen-sharing or remote-control authorization. A pre-existing
+`portal_token` file is harmless because the Portal backend is no longer
+selected.
+
+The no-logout Looking Glass procedure above is also local keyboard input and
+does not use Mutter's Remote Desktop API. No authorization window is expected
+during any documented installation step.
+
 Open Quick Settings and turn on **Lid Streaming** before closing the lid.
 Runtime state can also be inspected with:
 
 ```sh
 systemctl --user status lid-streaming.service
 systemd-inhibit --list
+make sunshine-status
 ```
 
 The transient unit owns both the inhibitor and backlight lifecycle. It stores
 the saved brightness under the user's runtime directory before blanking and
 restores it before the unit stops. The unit is collected on logout or reboot,
 so an abandoned toggle cannot permanently inhibit the lid action.
+
+Do not use `systemctl --user stop` or `restart` on
+`lid-streaming.service` while the physical lid is closed. Those raw commands
+bypass the protected handover; even a very short interval without the lid
+inhibitor lets logind suspend the laptop, which also disconnects Wi-Fi. Use
+`make install` after an update, or `make reload-helper` after manually copying
+helper files. Turning the Quick Settings toggle off is intentionally different:
+it restores the normal lid policy and may therefore suspend a closed laptop.
 
 ## Remove
 
@@ -127,9 +187,11 @@ refuses to overwrite or remove a locally modified file.
 
 ## Scope and hardware notes
 
-- This extension does not hold a GNOME idle inhibitor. Normal keyboard,
-  pointer, and controller input forwarded by Moonlight should keep the session
-  active according to the existing desktop policy.
+- The GNOME idle inhibitor is held only while the real lid is closed and the
+  toggle is active. Opening the lid or turning the toggle off immediately
+  returns idle blanking and automatic locking to the existing desktop policy.
+- Manual locking and manual suspend are not inhibited. A manually locked
+  session may still turn its display output off according to GNOME policy.
 - It sets each `/sys/class/backlight` device to zero through logind while the
   lid is closed, without writing privileged sysfs files directly. The previous
   value is restored on lid-open and on a normal unit stop.

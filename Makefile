@@ -1,5 +1,7 @@
 UUID = lidstream@kevinzhow.com
 SYSTEM_SETUP = $(CURDIR)/system/configure-upower
+SUNSHINE_SETUP = $(CURDIR)/user/configure-sunshine
+HELPER_RELOAD = $(CURDIR)/user/reload-lid-helper
 
 # Plain zip instead of `gnome-extensions pack`: same artifact (metadata.json
 # at the zip root), and pack segfaults on some builds (seen on GNOME 50.1)
@@ -10,6 +12,10 @@ pack:
 
 install: pack
 	gnome-extensions install --force dist/$(UUID).shell-extension.zip
+	"$(HELPER_RELOAD)"
+
+reload-helper:
+	"$(HELPER_RELOAD)"
 
 setup-system:
 	sudo "$(SYSTEM_SETUP)" install
@@ -20,4 +26,10 @@ remove-system:
 system-status:
 	@status=0; "$(SYSTEM_SETUP)" status || status=$$?; test $$status -le 1
 
-.PHONY: pack install setup-system remove-system system-status
+setup-sunshine:
+	"$(SUNSHINE_SETUP)" install
+
+sunshine-status:
+	@status=0; "$(SUNSHINE_SETUP)" status || status=$$?; test $$status -le 1
+
+.PHONY: pack install reload-helper setup-system remove-system system-status setup-sunshine sunshine-status

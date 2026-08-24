@@ -1,0 +1,166 @@
+#!/bin/sh
+set -eu
+
+runtime_unit=lid-streaming.service
+handover_unit=lid-streaming-handover.service
+extension_uuid=lidstream@kevinzhow.com
+data_home=${XDG_DATA_HOME:-"$HOME/.local/share"}
+runtime_dir=${XDG_RUNTIME_DIR:-"/run/user/$(id -u)"}
+helper_path=$data_home/gnome-shell/extensions/$extension_uuid/lid-helper.js
+ready_file=$runtime_dir/lid-streaming/helper-ready
+gjs_bin=$(command -v gjs 2>/dev/null || true)
+
+handover_started=0
+runtime_stopping=0
+replacement_ready=0
+
+unit_has_lid_inhibitor() {
+    checked_unit=$1
+    checked_pid=$(systemctl --user show "$checked_unit" \
+        --property=MainPID --value 2>/dev/null || true)
+    case $checked_pid in
+        ''|0|*[!0-9]*) return 1 ;;
+    esac
+
+    systemd-inhibit --list --no-legend --no-pager 2>/dev/null | \
+        awk -v pid="$checked_pid" '
+            $4 == pid && $6 == "handle-lid-switch" { found = 1 }
+            END { exit !found }
+        '
+}
+
+wait_for_ready() {
+    expected_token=$1
+    checked_unit=$2
+    attempts=0
+    while [ "$attempts" -lt 100 ]; do
+        if [ -f "$ready_file" ] && grep -Fqx -- "$expected_token" "$ready_file"; then
+            return 0
+        fi
+        if ! systemctl --user is-active --quiet "$checked_unit"; then
+            return 1
+        fi
+        attempts=$((attempts + 1))
+        sleep 0.05
+    done
+    return 1
+}
+
+wait_for_unit_removal() {
+    removed_unit=$1
+    attempts=0
+    while [ "$attempts" -lt 100 ]; do
+        load_state=$(systemctl --user show "$removed_unit" \
+            --property=LoadState --value 2>/dev/null || true)
+        if [ -z "$load_state" ] || [ "$load_state" = not-found ]; then
+            return 0
+        fi
+        attempts=$((attempts + 1))
+        sleep 0.05
+    done
+    return 1
+}
+
+cleanup() {
+    saved_status=$?
+    trap - EXIT
+    rm -f -- "$ready_file"
+
+    if [ "$handover_started" -eq 1 ]; then
+        if [ "$runtime_stopping" -eq 0 ] || [ "$replacement_ready" -eq 1 ]; then
+            systemctl --user stop "$handover_unit" >/dev/null 2>&1 || true
+        else
+            echo "IMPORTANT: replacement helper did not start; $handover_unit was left active to prevent a closed-lid suspend." >&2
+            echo "Fix the helper, then run: make reload-helper" >&2
+        fi
+    fi
+
+    exit "$saved_status"
+}
+
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if [ ! -r "$helper_path" ]; then
+    echo "lid-streaming: installed helper not found at $helper_path" >&2
+    exit 2
+fi
+if [ -z "$gjs_bin" ]; then
+    echo "lid-streaming: gjs is not installed" >&2
+    exit 2
+fi
+
+runtime_active=0
+handover_active=0
+if systemctl --user is-active --quiet "$runtime_unit"; then
+    runtime_active=1
+fi
+if systemctl --user is-active --quiet "$handover_unit"; then
+    handover_active=1
+fi
+
+if [ "$runtime_active" -eq 0 ] && [ "$handover_active" -eq 0 ]; then
+    echo "Lid Streaming is not running; the new helper will be used next time the toggle is enabled."
+    exit 0
+fi
+
+handover_token=handover-$$
+replacement_token=replacement-$$
+mkdir -p -- "$runtime_dir/lid-streaming"
+chmod 0700 "$runtime_dir/lid-streaming"
+rm -f -- "$ready_file"
+
+if [ "$handover_active" -eq 1 ]; then
+    if ! unit_has_lid_inhibitor "$handover_unit"; then
+        echo "lid-streaming: an unhealthy $handover_unit already exists; leaving it untouched" >&2
+        exit 2
+    fi
+    echo "Reusing the existing temporary lid inhibitor."
+    handover_started=1
+else
+    # The installed helper's handover mode holds both handle-lid-switch and
+    # GNOME idle without touching brightness. It must be ready before the old
+    # runtime unit is allowed to stop.
+    systemd-run --user --quiet --collect \
+        --unit="$handover_unit" \
+        --description="Protect a live Lid Streaming helper update" \
+        "$gjs_bin" -m "$helper_path" --handover "$handover_token"
+    handover_started=1
+
+    if ! wait_for_ready "$handover_token" "$handover_unit" || \
+        ! unit_has_lid_inhibitor "$handover_unit"; then
+        echo "lid-streaming: temporary lid inhibitor failed to become ready; runtime helper was not stopped" >&2
+        exit 2
+    fi
+    echo "Temporary lid inhibitor acquired."
+fi
+
+rm -f -- "$ready_file"
+runtime_stopping=1
+if [ "$runtime_active" -eq 1 ]; then
+    systemctl --user stop "$runtime_unit"
+fi
+if ! wait_for_unit_removal "$runtime_unit"; then
+    echo "lid-streaming: old runtime unit did not unload; temporary inhibitor remains active" >&2
+    exit 2
+fi
+
+systemd-run --user --quiet --collect \
+    --unit="$runtime_unit" \
+    --description="Handle lid streaming, display idle, and panel backlight" \
+    "$gjs_bin" -m "$helper_path" --ready-token "$replacement_token"
+
+if ! wait_for_ready "$replacement_token" "$runtime_unit" || \
+    ! unit_has_lid_inhibitor "$runtime_unit"; then
+    echo "lid-streaming: replacement helper failed to acquire its lid inhibitor" >&2
+    exit 2
+fi
+
+replacement_ready=1
+echo "Replacement helper acquired its lid inhibitor."
+systemctl --user stop "$handover_unit"
+handover_started=0
+rm -f -- "$ready_file"
+echo "Lid Streaming helper reloaded without an inhibitor gap."

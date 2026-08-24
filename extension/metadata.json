@@ -1,11 +1,11 @@
 {
   "uuid": "lidstream@kevinzhow.com",
   "name": "Lid Streaming",
-  "description": "Keep the built-in display available for remote capture while the laptop lid is closed, with its backlight off. The single Quick Settings toggle blocks only the automatic lid-switch action; it does not prevent manual suspend, idle, locking, or control streaming applications.",
+  "description": "Keep the built-in display available for remote capture while the laptop lid is closed, with its backlight off. The single Quick Settings toggle blocks the automatic lid-switch action and display idle only while closed; it does not prevent manual suspend or control streaming applications.",
   "shell-version": ["50"],
   "session-modes": ["user", "unlock-dialog"],
   "url": "https://github.com/kevinzhow/nosleep",
   "gettext-domain": "lidstream@kevinzhow.com",
-  "version": 2,
-  "version-name": "0.2.0"
+  "version": 3,
+  "version-name": "0.3.0"
 }

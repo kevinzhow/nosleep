@@ -1,9 +1,10 @@
 // A single-purpose lid-streaming toggle.
 //
 // Enabling the toggle creates a transient systemd user unit whose helper holds
-// only logind's handle-lid-switch lock and blanks/restores the panel backlight.
-// It deliberately does not inhibit manual suspend, GNOME idle, screen locking,
-// or any Sunshine lifecycle operation.
+// logind's handle-lid-switch lock and blanks/restores the panel backlight. It
+// inhibits GNOME display idle only while the real lid is closed, because an
+// idle-DPMS KMS output cannot be captured. It does not inhibit manual suspend,
+// manual locking, or any Sunshine lifecycle operation.
 //
 // Mutter normally marks the built-in monitor unavailable while UPower reports
 // a closed lid. The companion UPower drop-in makes Mutter keep that monitor in
@@ -274,7 +275,7 @@ class LidStreamingToggle {
                 'replace',
                 [
                     ['Description', new GLib.Variant(
-                        's', 'Handle lid streaming and panel backlight')],
+                        's', 'Handle lid streaming, display idle, and panel backlight')],
                     ['CollectMode', new GLib.Variant('s', 'inactive-or-failed')],
                     ['ExecStart', new GLib.Variant('a(sasb)', [[argv[0], argv, false]])],
                 ],

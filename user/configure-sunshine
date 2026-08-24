@@ -1,0 +1,142 @@
+#!/bin/sh
+set -eu
+
+config_home=${XDG_CONFIG_HOME:-"$HOME/.config"}
+config_dir=$config_home/sunshine
+config_file=$config_dir/sunshine.conf
+action=${1:-status}
+
+capture_count() {
+    if [ ! -f "$config_file" ]; then
+        echo 0
+        return
+    fi
+
+    awk '/^[[:space:]]*capture[[:space:]]*=/ { count++ } END { print count + 0 }' \
+        "$config_file"
+}
+
+capture_value() {
+    awk '
+        /^[[:space:]]*capture[[:space:]]*=/ {
+            value = $0
+            sub(/^[^=]*=[[:space:]]*/, "", value)
+            sub(/[[:space:]]*[#;].*$/, "", value)
+            sub(/[[:space:]]+$/, "", value)
+            print value
+        }
+    ' "$config_file"
+}
+
+check_capability() {
+    sunshine_bin=$(command -v sunshine 2>/dev/null || true)
+    if [ -z "$sunshine_bin" ]; then
+        echo "sunshine: not installed" >&2
+        return 2
+    fi
+
+    if ! command -v getcap >/dev/null 2>&1; then
+        echo "sunshine: cannot verify KMS capability because getcap is unavailable" >&2
+        return 0
+    fi
+
+    capabilities=$(getcap "$sunshine_bin" 2>/dev/null || true)
+    case $capabilities in
+        *cap_sys_admin*)
+            echo "sunshine KMS capability: present"
+            ;;
+        *)
+            echo "sunshine: $sunshine_bin lacks the cap_sys_admin file capability required for KMS capture" >&2
+            return 2
+            ;;
+    esac
+}
+
+restart_sunshine() {
+    if [ "${LID_STREAMING_SKIP_SUNSHINE_RESTART:-0}" != 1 ] &&
+        systemctl --user is-active --quiet sunshine.service; then
+        echo "Restarting Sunshine to apply KMS capture..."
+        systemctl --user restart sunshine.service
+    fi
+}
+
+status() {
+    count=$(capture_count)
+    if [ "$count" -gt 1 ]; then
+        echo "sunshine: multiple active capture settings in $config_file" >&2
+        return 2
+    fi
+
+    if [ "$count" -eq 0 ]; then
+        echo "not configured: Sunshine capture backend is automatic"
+        return 1
+    fi
+
+    value=$(capture_value)
+    if [ "$value" != kms ]; then
+        echo "not configured: Sunshine capture backend is '$value'"
+        return 1
+    fi
+
+    echo "configured: Sunshine capture backend is KMS"
+    check_capability
+}
+
+install_config() {
+    count=$(capture_count)
+    if [ "$count" -gt 1 ]; then
+        echo "sunshine: refusing to edit multiple active capture settings in $config_file" >&2
+        return 2
+    fi
+
+    if [ "$count" -eq 1 ] && [ "$(capture_value)" = kms ]; then
+        echo "Sunshine capture is already configured for KMS."
+        check_capability
+        restart_sunshine
+        return
+    fi
+
+    mkdir -p "$config_dir"
+    temporary=$(mktemp "$config_file.tmp.XXXXXX")
+    trap 'rm -f -- "$temporary"' EXIT HUP INT TERM
+
+    if [ -f "$config_file" ]; then
+        awk '
+            BEGIN { replaced = 0 }
+            /^[[:space:]]*capture[[:space:]]*=/ {
+                print "capture = kms"
+                replaced = 1
+                next
+            }
+            { print }
+            END {
+                if (!replaced)
+                    print "capture = kms"
+            }
+        ' "$config_file" > "$temporary"
+        chmod "$(stat -c '%a' "$config_file")" "$temporary"
+    else
+        printf '%s\n' 'capture = kms' > "$temporary"
+        chmod 0600 "$temporary"
+    fi
+
+    mv -- "$temporary" "$config_file"
+    trap - EXIT HUP INT TERM
+
+    echo "Sunshine capture configured for KMS in $config_file."
+    check_capability
+    restart_sunshine
+}
+
+case $action in
+    install)
+        install_config
+        ;;
+    status)
+        status
+        ;;
+    *)
+        echo "usage: $0 {install|status}" >&2
+        exit 2
+        ;;
+esac
