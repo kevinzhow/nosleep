@@ -46,7 +46,54 @@ make setup-system
 make install
 ```
 
-Log out and back in after installing a new extension UUID, then enable it:
+Check that the system configuration is present:
+
+```sh
+make system-status
+```
+
+This command is read-only and never invokes `sudo`: `installed` means the
+UPower drop-in is ready, while `not installed` means that `make setup-system`
+still needs to be run.
+
+### Load the first local install without logging out (GNOME Shell 50)
+
+`gnome-extensions install` extracts a local bundle, but the running Shell does
+not expose a public method for rescanning that directory. This differs from
+[Extension Manager](https://github.com/mjakeman/extension-manager), which asks
+Shell to install an extensions.gnome.org UUID through `InstallRemoteExtension`;
+Shell then downloads, registers, loads, and enables that extension itself.
+
+The registration part can be performed once through GNOME Shell's built-in
+Looking Glass after `make install`:
+
+1. Press <kbd>Alt</kbd>+<kbd>F2</kbd>, enter `lg`, and press
+   <kbd>Enter</kbd>.
+2. Paste the following command into the **Evaluator** and press
+   <kbd>Enter</kbd>:
+
+   ```js
+   const u='lidstream@kevinzhow.com'; const d=Gio.File.new_for_path(GLib.build_filenamev([global.userdatadir,'extensions',u])); const E=await import('resource:///org/gnome/shell/misc/extensionUtils.js'); const x=Main.extensionManager.createExtensionObject(u,d,E.ExtensionType.PER_USER); await Main.extensionManager.loadExtension(x); Main.extensionManager.enableExtension(u)
+   ```
+
+3. Press <kbd>Escape</kbd> to close Looking Glass, then verify the result:
+
+   ```sh
+   gnome-extensions info lidstream@kevinzhow.com
+   ```
+
+The expected state is `ACTIVE` and `Enabled: Yes`. If `lg` is unavailable,
+enable GNOME's development tools first with:
+
+```sh
+gsettings set org.gnome.shell development-tools true
+```
+
+This uses GNOME Shell 50's private extension-manager API and is intended only
+to register a newly installed UUID. It is not a reliable way to reload changed
+JavaScript modules; log out and back in when testing an update to extension
+code. As the supported fallback, a normal new login discovers the installed
+extension without the Looking Glass step; enable it after logging back in:
 
 ```sh
 gnome-extensions enable lidstream@kevinzhow.com
