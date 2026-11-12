@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""Plasma tray toggle and transient closed-lid streaming helper."""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+
+UNIT = "lid-streaming-kde.service"
+PROFILES = ("AC", "Battery", "LowBattery")
+MISSING = "__lid_streaming_missing__"
+POWERDEVIL = "org.kde.Solid.PowerManagement"
+POWERDEVIL_PATH = "/org/kde/Solid/PowerManagement"
+POWERDEVIL_ACTION_PATH = POWERDEVIL_PATH + "/Actions/HandleButtonEvents"
+POWERDEVIL_ACTION = "org.kde.Solid.PowerManagement.Actions.HandleButtonEvents"
+POLICY_AGENT = "org.kde.Solid.PowerManagement.PolicyAgent"
+POLICY_PATH = POWERDEVIL_PATH + "/PolicyAgent"
+LOGIN = "org.freedesktop.login1"
+LOGIN_PATH = "/org/freedesktop/login1"
+RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "lid-streaming-kde"
+STATE = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "lid-streaming-kde"
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "powerdevilrc"
+BACKUP = STATE / "lid-action.json"
+BRIGHTNESS = RUNTIME / "brightness.json"
+READY = RUNTIME / "ready"
+
+
+def command(*args, check=True):
+    result = subprocess.run(args, text=True, capture_output=True)
+    if check and result.returncode:
+        raise RuntimeError(f"{' '.join(args)}: {result.stderr.strip() or result.stdout.strip()}")
+    return result
+
+
+def read_lid_action(profile):
+    value = command("kreadconfig6", "--file", str(CONFIG), "--group", profile,
+                    "--group", "SuspendAndShutdown", "--key", "LidAction",
+                    "--default", MISSING).stdout.strip()
+    if value != MISSING and (not value.isdecimal() or int(value) > 128):
+        raise RuntimeError(f"Unexpected LidAction for {profile}: {value!r}")
+    return value
+
+
+def write_lid_action(profile, value):
+    args = ["kwriteconfig6", "--file", str(CONFIG), "--group", profile,
+            "--group", "SuspendAndShutdown", "--key", "LidAction"]
+    if value == MISSING:
+        args.append("--delete")
+    else:
+        args.append(value)
+    command(*args)
+
+
+def atomic_json(path, data):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".state-", dir=path.parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            json.dump(data, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+class Bus:
+    def __init__(self):
+        import gi
+        gi.require_version("Gio", "2.0")
+        from gi.repository import Gio, GLib
+        self.Gio = Gio
+        self.GLib = GLib
+        self.system = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        self.session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+    def call(self, bus, name, path, iface, method, signature=None, args=()):
+        params = self.GLib.Variant(signature, args) if signature else None
+        return bus.call_sync(name, path, iface, method, params, None,
+                             self.Gio.DBusCallFlags.NONE, 5000, None).unpack()
+
+    def property(self, bus, name, path, iface, key):
+        return self.call(bus, name, path, "org.freedesktop.DBus.Properties",
+                         "Get", "(ss)", (iface, key))[0]
+
+    def reload_powerdevil(self):
+        self.call(self.session, POWERDEVIL, POWERDEVIL_PATH, POWERDEVIL,
+                  "refreshStatus")
+
+    def lid_action(self):
+        return self.call(self.session, POWERDEVIL, POWERDEVIL_ACTION_PATH,
+                         POWERDEVIL_ACTION, "lidAction")[0]
+
+
+def override_lid_action(bus):
+    if not BACKUP.exists():
+        original = {profile: read_lid_action(profile) for profile in PROFILES}
+        atomic_json(BACKUP, original)
+    for profile in PROFILES:
+        write_lid_action(profile, "0")
+    bus.reload_powerdevil()
+    if bus.lid_action() != 0:
+        raise RuntimeError("PowerDevil did not accept the temporary lid action")
+
+
+def restore_lid_action(bus):
+    if not BACKUP.exists():
+        return
+    original = json.loads(BACKUP.read_text())
+    for profile in PROFILES:
+        # Preserve a change the user made while the helper was running.
+        if read_lid_action(profile) == "0":
+            write_lid_action(profile, original[profile])
+    bus.reload_powerdevil()
+    BACKUP.unlink()
+
+
+class Helper:
+    def __init__(self):
+        self.bus = Bus()
+        self.GLib = self.bus.GLib
+        self.Gio = self.bus.Gio
+        self.lid_closed = None
+        self.saved_brightness = {}
+        self.last_open_brightness = {}
+        self.idle_cookie = None
+        self.inhibitor_fds = None
+        self.lid_signal = None
+        self.loop = self.GLib.MainLoop()
+
+    def acquire_lid_inhibitor(self):
+        reply, fds = self.bus.system.call_with_unix_fd_list_sync(
+            LOGIN, LOGIN_PATH, "org.freedesktop.login1.Manager", "Inhibit",
+            self.GLib.Variant("(ssss)", ("handle-lid-switch", "lid-streaming-kde",
+                                        "keep the display available with the lid closed", "block")),
+            self.GLib.VariantType.new("(h)"), self.Gio.DBusCallFlags.NONE,
+            5000, None, None)
+        if reply.unpack()[0] >= fds.get_length():
+            raise RuntimeError("logind returned an invalid inhibitor")
+        self.inhibitor_fds = fds
+
+    def current_lid_state(self):
+        # ACPI can report the physical lid correctly while logind retains an old value.
+        # Accept only explicit, consistent states; otherwise keep the D-Bus fallback.
+        try:
+            states = [path.read_text().split()
+                      for path in Path("/proc/acpi/button/lid").glob("*/state")]
+        except OSError:
+            states = []
+        if states and all(state == ["state:", "closed"] for state in states):
+            return True
+        if states and all(state == ["state:", "open"] for state in states):
+            return False
+        return self.bus.property(self.bus.system, LOGIN, LOGIN_PATH,
+                                 "org.freedesktop.login1.Manager", "LidClosed")
+
+    def active_session_path(self):
+        _name, path = self.bus.property(self.bus.system, LOGIN,
+                                        "/org/freedesktop/login1/seat/seat0",
+                                        "org.freedesktop.login1.Seat", "ActiveSession")
+        if path == "/":
+            raise RuntimeError("seat0 has no active session")
+        return path
+
+    def set_brightness(self, name, value):
+        self.bus.call(self.bus.system, LOGIN, self.active_session_path(),
+                      "org.freedesktop.login1.Session", "SetBrightness",
+                      "(ssu)", ("backlight", name, value))
+
+    def blank_backlights(self):
+        if BRIGHTNESS.exists() and not self.saved_brightness:
+            self.saved_brightness = json.loads(BRIGHTNESS.read_text())
+        for device in Path("/sys/class/backlight").iterdir():
+            if device.name not in self.saved_brightness:
+                current = int((device / "brightness").read_text())
+                self.saved_brightness[device.name] = (
+                    self.last_open_brightness.get(device.name, current) if current == 0 else current)
+        if self.saved_brightness:
+            atomic_json(BRIGHTNESS, self.saved_brightness)
+        for name in self.saved_brightness:
+            try:
+                self.set_brightness(name, 0)
+            except Exception as exc:
+                print(f"lid-streaming-kde: cannot blank {name}: {exc}", file=sys.stderr)
+
+    def restore_backlights(self):
+        if BRIGHTNESS.exists() and not self.saved_brightness:
+            self.saved_brightness = json.loads(BRIGHTNESS.read_text())
+        remaining = {}
+        for name, value in self.saved_brightness.items():
+            try:
+                self.set_brightness(name, value)
+            except Exception as exc:
+                print(f"lid-streaming-kde: cannot restore {name}: {exc}", file=sys.stderr)
+                remaining[name] = value
+        self.saved_brightness = remaining
+        if remaining:
+            atomic_json(BRIGHTNESS, remaining)
+        else:
+            BRIGHTNESS.unlink(missing_ok=True)
+
+    def inhibit_idle(self):
+        if self.idle_cookie is None:
+            self.idle_cookie = self.bus.call(
+                self.bus.session, POLICY_AGENT, POLICY_PATH, POLICY_AGENT,
+                "AddInhibition", "(uss)",
+                (4, "Lid Streaming", "keep the closed-lid KMS display active"))[0]
+
+    def release_idle(self):
+        if self.idle_cookie is not None:
+            self.bus.call(self.bus.session, POLICY_AGENT, POLICY_PATH,
+                          POLICY_AGENT, "ReleaseInhibition", "(u)",
+                          (self.idle_cookie,))
+            self.idle_cookie = None
+
+    def wake_display(self):
+        # The compositor may have powered down the output before this process
+        # observed the lid event. This does not unlock the session.
+        result = command("kscreen-doctor", "--dpms", "on", check=False)
+        if result.returncode:
+            print(f"lid-streaming-kde: cannot wake KWin output: {result.stderr.strip()}",
+                  file=sys.stderr)
+
+    def ensure_internal_output(self):
+        if not self.lid_closed:
+            return self.GLib.SOURCE_REMOVE
+        try:
+            outputs = json.loads(command("kscreen-doctor", "--json").stdout)["outputs"]
+            for output in outputs:
+                if output.get("type") == 7 and output.get("connected") and not output.get("enabled"):
+                    command("kscreen-doctor", f"output.{output['name']}.enable")
+            self.wake_display()
+            self.blank_backlights()
+        except Exception as exc:
+            print(f"lid-streaming-kde: cannot keep internal output active: {exc}",
+                  file=sys.stderr)
+        return self.GLib.SOURCE_REMOVE
+
+    def sync(self):
+        closed = self.current_lid_state()
+        changed = self.lid_closed is None or closed != self.lid_closed
+        self.lid_closed = closed
+        if closed:
+            self.inhibit_idle()
+            if changed:
+                self.wake_display()
+                # KWin applies its physical-lid layout asynchronously. Re-enable
+                # the internal output after that transition if a dock is present.
+                self.GLib.timeout_add_seconds(1, self.ensure_internal_output)
+            self.blank_backlights()
+        else:
+            self.restore_backlights()
+            self.release_idle()
+            self.last_open_brightness = {
+                device.name: int((device / "brightness").read_text())
+                for device in Path("/sys/class/backlight").iterdir()
+            }
+
+    def poll(self):
+        try:
+            self.sync()
+        except Exception as exc:
+            print(f"lid-streaming-kde: cannot synchronise lid state: {exc}",
+                  file=sys.stderr)
+        return self.GLib.SOURCE_CONTINUE
+
+    def run(self):
+        self.acquire_lid_inhibitor()
+        try:
+            override_lid_action(self.bus)
+            self.lid_signal = self.bus.system.signal_subscribe(
+                LOGIN, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                LOGIN_PATH, "org.freedesktop.login1.Manager",
+                self.Gio.DBusSignalFlags.NONE, lambda *_: self.sync())
+            self.sync()
+            self.GLib.timeout_add_seconds(3, self.poll)
+            RUNTIME.mkdir(mode=0o700, parents=True, exist_ok=True)
+            READY.write_text("ready\n")
+            for signum in (signal.SIGTERM, signal.SIGINT):
+                self.GLib.unix_signal_add(self.GLib.PRIORITY_DEFAULT, signum,
+                                          self._quit)
+            self.loop.run()
+        finally:
+            READY.unlink(missing_ok=True)
+            if self.lid_signal is not None:
+                self.bus.system.signal_unsubscribe(self.lid_signal)
+            try:
+                self.restore_backlights()
+            finally:
+                try:
+                    self.release_idle()
+                finally:
+                    restore_lid_action(self.bus)
+                    self.inhibitor_fds = None
+
+    def _quit(self):
+        self.loop.quit()
+        return self.GLib.SOURCE_REMOVE
+
+
+def is_active():
+    return command("systemctl", "--user", "is-active", "--quiet", UNIT,
+                   check=False).returncode == 0
+
+
+def recover_stale():
+    if is_active():
+        return
+    try:
+        if BRIGHTNESS.exists():
+            Helper().restore_backlights()
+    finally:
+        if BACKUP.exists():
+            restore_lid_action(Bus())
+
+
+def start():
+    if is_active():
+        return
+    READY.unlink(missing_ok=True)
+    args = ["systemd-run", "--user", "--quiet", "--collect",
+            "--property=PartOf=graphical-session.target", f"--unit={UNIT}",
+            "--description=Lid Streaming for KDE Plasma"]
+    for key in ("WAYLAND_DISPLAY", "XDG_SESSION_TYPE", "QT_QPA_PLATFORM"):
+        if os.environ.get(key):
+            args.append(f"--setenv={key}={os.environ[key]}")
+    args += [sys.executable, str(Path(__file__).resolve()), "run"]
+    command(*args)
+    for _ in range(50):
+        if READY.exists() and is_active():
+            return
+        time.sleep(0.1)
+    raise RuntimeError("helper did not become ready; check journalctl --user -u lid-streaming-kde")
+
+
+def tray():
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QAction, QIcon
+    from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+    app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    if not QSystemTrayIcon.isSystemTrayAvailable():
+        raise RuntimeError("Plasma system tray is unavailable")
+    icon = QSystemTrayIcon()
+    menu = QMenu()
+    toggle = QAction(menu)
+    menu.addAction(toggle)
+    menu.addSeparator()
+    quit_action = menu.addAction("退出托盘图标（保持当前状态）")
+    quit_action.triggered.connect(app.quit)
+    icon.setContextMenu(menu)
+
+    def refresh():
+        active = is_active()
+        if not active and (BACKUP.exists() or BRIGHTNESS.exists()):
+            try:
+                recover_stale()
+            except Exception as exc:
+                print(f"lid-streaming-kde: cannot recover stale state: {exc}",
+                      file=sys.stderr)
+        toggle.setText("关闭 Lid Streaming" if active else "开启 Lid Streaming")
+        icon.setIcon(QIcon.fromTheme("video-display" if active else "system-suspend"))
+        icon.setToolTip("Lid Streaming：已开启" if active else "Lid Streaming：已关闭")
+
+    def switch():
+        try:
+            if is_active():
+                command("systemctl", "--user", "stop", UNIT)
+            else:
+                start()
+        except Exception as exc:
+            icon.showMessage("Lid Streaming", str(exc), QSystemTrayIcon.Critical)
+        refresh()
+
+    toggle.triggered.connect(switch)
+    icon.activated.connect(lambda reason: switch() if reason == QSystemTrayIcon.Trigger else None)
+    timer = QTimer()
+    timer.timeout.connect(refresh)
+    timer.start(2000)
+    refresh()
+    icon.show()
+    return app.exec()
+
+
+def main():
+    action = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if action == "on":
+        start()
+    elif action == "off":
+        command("systemctl", "--user", "stop", UNIT)
+        recover_stale()
+    elif action == "status":
+        print("on" if is_active() else "off")
+    elif action == "run":
+        Helper().run()
+    elif action == "recover":
+        recover_stale()
+    elif action == "tray":
+        return tray()
+    else:
+        raise RuntimeError("usage: lid-streaming-kde {on|off|status|tray|recover}")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as error:
+        print(f"lid-streaming-kde: {error}", file=sys.stderr)
+        sys.exit(1)

@@ -14,9 +14,12 @@ pack:
 deb:
 	"$(DEB_BUILD)"
 
-test: pack deb
+test: pack deb test-kde
 	"$(CURDIR)/tests/test-system-helper"
 	"$(CURDIR)/tests/test-deb"
+
+test-kde:
+	python3 -B -m unittest discover -s tests -p 'test_kde_lid_state.py' -v
 
 install: pack
 	gnome-extensions install --force dist/$(UUID).shell-extension.zip
@@ -40,4 +43,4 @@ setup-sunshine:
 sunshine-status:
 	@status=0; "$(SUNSHINE_SETUP)" status || status=$$?; test $$status -le 1
 
-.PHONY: pack deb test install reload-helper setup-system remove-system system-status setup-sunshine sunshine-status
+.PHONY: pack deb test test-kde install reload-helper setup-system remove-system system-status setup-sunshine sunshine-status

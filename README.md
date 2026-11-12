@@ -1,9 +1,10 @@
 # Lid Streaming
 
-A single-purpose GNOME Shell Quick Settings toggle for streaming from a
-laptop with its lid closed.
+A closed-lid streaming toggle for GNOME Shell and KDE Plasma 6. GNOME uses
+Quick Settings; Plasma uses a separate system-tray helper. Choose the
+[GNOME installation](#install) or the [KDE helper](#kde-plasma-6).
 
-When enabled, the built-in display stays in Mutter's active display layout so
+With the GNOME extension enabled, the built-in display stays in Mutter's active display layout so
 Sunshine can continue to capture it, while the physical panel backlight is set
 to zero. Opening the lid or turning the toggle off restores the previous
 brightness. The toggle blocks only logind's automatic `handle-lid-switch`
@@ -258,6 +259,41 @@ refuses to remove a locally modified file.
 - If logind has been configured globally to ignore the lid, turning this
   extension off cannot restore a suspend policy that logind itself no longer
   has.
+
+## KDE Plasma 6
+
+`kde/lid-streaming-kde` provides a separate system-tray toggle and user helper
+for Plasma 6. The GNOME `.deb` does not include it.
+
+It needs Python 3 with **PySide6** and **PyGObject** (`Gio` and `GLib`), plus
+Plasma's `kreadconfig6`, `kwriteconfig6` and `kscreen-doctor`, and systemd's
+`systemctl` and `systemd-run`. Use a Python installation that can import both
+`PySide6` and `gi`.
+
+With the lid open, install it as your normal desktop user:
+
+```sh
+install -Dm0755 kde/lid-streaming-kde \
+  "$HOME/.local/share/lid-streaming-kde/lid-streaming-kde"
+~/.local/share/lid-streaming-kde/lid-streaming-kde tray
+```
+
+The tray icon/menu toggles the helper. Replace `tray` with `on`, `off` or
+`status` for command-line control; `status` prints `on` or `off`. Exiting the
+tray icon leaves the current helper state running.
+
+While enabled, closing the lid blanks the panel backlight while keeping the
+KMS output available for capture. Opening it restores the saved brightness.
+Explicit, consistent ACPI lid readings take precedence over stale logind
+state; otherwise the helper falls back to logind.
+
+**Open the lid before updating, stopping/restarting the helper, or turning it
+off.** Turning it off restores the saved Plasma lid action, which can suspend
+a closed laptop. To update, keep the lid open, run `off`, replace the script,
+then run `on` again.
+
+Run the lid-state regression checks without PySide6, D-Bus or a desktop
+session using `make test-kde`. They are also included in `make test`.
 
 ## License
 
