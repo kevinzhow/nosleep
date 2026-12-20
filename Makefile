@@ -1,5 +1,6 @@
 UUID = lidstream@kevinzhow.com
 SYSTEM_SETUP = $(CURDIR)/system/configure-upower
+HEADLESS_SETUP = $(CURDIR)/system/configure-logind
 SUNSHINE_SETUP = $(CURDIR)/user/configure-sunshine
 HELPER_RELOAD = $(CURDIR)/user/reload-lid-helper
 DEB_BUILD = $(CURDIR)/packaging/build-deb
@@ -16,6 +17,7 @@ deb:
 
 test: pack deb test-kde
 	"$(CURDIR)/tests/test-system-helper"
+	"$(CURDIR)/tests/test-configure-logind"
 	"$(CURDIR)/tests/test-deb"
 
 test-kde:
@@ -37,10 +39,19 @@ remove-system:
 system-status:
 	@status=0; "$(SYSTEM_SETUP)" status || status=$$?; test $$status -le 1
 
+setup-headless:
+	sudo "$(HEADLESS_SETUP)" install
+
+remove-headless:
+	sudo "$(HEADLESS_SETUP)" uninstall
+
+headless-status:
+	@status=0; "$(HEADLESS_SETUP)" status || status=$$?; test $$status -le 1
+
 setup-sunshine:
 	"$(SUNSHINE_SETUP)" install
 
 sunshine-status:
 	@status=0; "$(SUNSHINE_SETUP)" status || status=$$?; test $$status -le 1
 
-.PHONY: pack deb test test-kde install reload-helper setup-system remove-system system-status setup-sunshine sunshine-status
+.PHONY: pack deb test test-kde install reload-helper setup-system remove-system system-status setup-headless remove-headless headless-status setup-sunshine sunshine-status
