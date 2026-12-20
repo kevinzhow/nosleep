@@ -260,6 +260,53 @@ refuses to remove a locally modified file.
   extension off cannot restore a suspend policy that logind itself no longer
   has.
 
+## Without a desktop session (build machines)
+
+Everything above acts only while someone is logged in to GNOME or Plasma. A
+laptop used as a build machine or server usually sits at the login screen,
+or boots without a desktop at all, and then systemd-logind applies its own lid
+policy: a closed lid suspends it. For that case, install the optional logind
+drop-in from a source checkout:
+
+```sh
+make setup-headless    # asks for a sudo password
+make headless-status   # read-only: installed / not installed / modified
+make remove-headless
+```
+
+It installs `/etc/systemd/logind.conf.d/90-lid-headless.conf`:
+
+```ini
+[Login]
+HandleLidSwitchExternalPower=ignore
+```
+
+and reloads systemd-logind; running sessions are not touched and no reboot is
+needed. While the laptop is on external power, closing the lid no longer
+suspends it, with or without anyone logged in. On battery a closed lid still
+suspends, so an unplugged laptop in a bag does not stay on. The panel
+backlight is not changed by this setting.
+
+This is plain systemd-logind configuration. It works on any distribution
+that uses systemd (Ubuntu, Debian, Fedora, Arch and others), whichever
+desktop is installed or none; distributions without systemd ignore it.
+
+How it combines with a logged-in desktop:
+
+- **GNOME** takes over the lid only while an external monitor is connected.
+  Otherwise logind keeps handling the lid, so this drop-in still applies in a
+  GNOME session: on external power, a closed lid does not suspend even with
+  the Lid Streaming toggle off (see the last note under
+  [Scope and hardware notes](#scope-and-hardware-notes)).
+- **Plasma** holds the lid switch itself during a session and applies its own
+  Power Management setting; the KDE helper above handles closed-lid use there.
+  This drop-in matters for Plasma only at the login screen and without a
+  session.
+
+Like `make setup-system`, it refuses to overwrite or remove a file at the same
+path that it did not install unchanged. The Debian package does not install
+it.
+
 ## KDE Plasma 6
 
 `kde/lid-streaming-kde` provides a separate system-tray toggle and user helper

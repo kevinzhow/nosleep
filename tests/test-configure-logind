@@ -1,0 +1,77 @@
+#!/bin/sh
+set -eu
+
+repo_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+
+for command in bwrap fakeroot; do
+    if ! command -v "$command" >/dev/null 2>&1; then
+        echo "test-configure-logind: $command is required" >&2
+        exit 77
+    fi
+done
+
+sandbox=$(mktemp -d "${TMPDIR:-/tmp}/lid-headless-test.XXXXXX")
+trap "rm -rf -- \"$sandbox\"" EXIT HUP INT TERM
+
+etc_systemd=$sandbox/etc-systemd
+conf_dir=$etc_systemd/logind.conf.d
+target=$conf_dir/90-lid-headless.conf
+calls=$sandbox/systemctl-calls
+stub=$sandbox/systemctl
+mkdir -p "$conf_dir"
+printf "%s\n" "#!/bin/sh" "echo \"\$*\" >> \"$calls\"" > "$stub"
+chmod 0755 "$stub"
+
+run() {
+    bwrap \
+        --ro-bind / / \
+        --dev /dev \
+        --proc /proc \
+        --tmpfs /tmp \
+        --bind "$etc_systemd" /etc/systemd \
+        --ro-bind "$stub" /usr/bin/systemctl \
+        --bind "$sandbox" "$sandbox" \
+        --chdir "$repo_dir" \
+        "$@"
+}
+
+fail() {
+    echo "test-configure-logind: $1" >&2
+    exit 1
+}
+
+# Unprivileged callers cannot change system state; status stays read-only.
+if run ./system/configure-logind install >/dev/null 2>&1; then
+    fail "unprivileged install unexpectedly succeeded"
+fi
+[ ! -e "$target" ] || fail "unprivileged install wrote $target"
+[ "$(run ./system/configure-logind status || true)" = "not installed" ] ||
+    fail "status before install"
+
+# Install writes the exact drop-in, reloads logind and is idempotent.
+run fakeroot ./system/configure-logind install >/dev/null
+cmp -s "$repo_dir/system/90-lid-headless.conf" "$target" || fail "installed file differs"
+grep -Fqx "reload systemd-logind.service" "$calls" || fail "logind was not reloaded"
+[ "$(run ./system/configure-logind status)" = installed ] || fail "status after install"
+run fakeroot ./system/configure-logind install >/dev/null
+
+# Uninstall removes it and reloads again.
+: > "$calls"
+run fakeroot ./system/configure-logind uninstall >/dev/null
+[ ! -e "$target" ] || fail "uninstall left $target"
+grep -Fqx "reload systemd-logind.service" "$calls" || fail "logind was not reloaded on uninstall"
+
+# A different file at the same path is neither overwritten nor removed.
+printf "%s\n" "[Login]" "HandleLidSwitchExternalPower=suspend" > "$target"
+if run fakeroot ./system/configure-logind install >/dev/null 2>&1; then
+    fail "install overwrote a modified file"
+fi
+if run fakeroot ./system/configure-logind uninstall >/dev/null 2>&1; then
+    fail "uninstall removed a modified file"
+fi
+grep -Fqx "HandleLidSwitchExternalPower=suspend" "$target" || fail "modified file changed"
+status=0
+run ./system/configure-logind status >/dev/null || status=$?
+[ "$status" -eq 2 ] || fail "status of a modified file should exit 2"
+
+echo "headless logind tests: passed"
